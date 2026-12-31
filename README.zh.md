@@ -61,6 +61,7 @@ curl "$api/submissions" \
 curl "$api/champions"
 curl "$api/puzzles/P007/frontier"
 curl "$api/puzzles/P007/history?limit=1"
+curl -i "$api/records/changes/1970-01-01T00:00:00Z"
 curl "$api/records/1/file" -o 1.solution
 ```
 
@@ -76,7 +77,16 @@ curl "$api/records/1/file" -o 1.solution
 | `POST /submissions` | 同步等待整批判榜完成，按输入下标顺序返回 `results`。 |
 | `GET /puzzles/{id}/frontier` | 按流型列出当前前沿的全部 `records`。`champions` 中每个类别的值为冠军记录 ID，无冠军时为 `null`。 |
 | `GET /puzzles/{id}/history?limit=50&before=123` | 按发布时间从新到旧列出该关所有曾入榜的记录。第一页省略 `before`，之后把 `nextBefore` 作为下一页的 `before`，直到它为 `null`。每页 1–100 条，默认 50 条。 |
+| `GET /records/changes/{since}` | 返回指定 UTC 时间之后所有关卡的前沿净变化。 |
 | `GET /records/{id}/file` | 下载入榜时提交的解法原件 `{id}.solution`。这里的 `id` 是记录 ID。 |
+
+### 增量同步前沿
+
+首次同步时，从空的本地榜单开始，请求 `GET /records/changes/1970-01-01T00:00:00Z`。所有关卡当前仍在前沿的记录都会以 `ADD` 返回。数组中的每项包含 `type` 和公开记录 `record`。
+
+以 `record.id` 为键，遇到 `ADD` 就写入或覆盖，遇到 `REMOVE` 就从本地前沿移除。处理完整个数组后，将响应头 **`X-Sync-Cursor`** 与更新后的数据一起保存。即使返回空数组，下次也将该值原样传入 `since`，接口只返回此时间之后的变化。请求失败时用上次保存的游标重试。
+
+接口比较两次快照。期间先入榜又退出的解法只出现在关卡历史中。如需更新类别冠军，取出变更中的 `record.puzzleId` 并去重，再逐关请求 `/puzzles/{id}/frontier`。
 
 ### 查询全部类别冠军
 

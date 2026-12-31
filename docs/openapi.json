@@ -271,6 +271,71 @@
         }
       }
     },
+    "/records/changes/{since}": {
+      "get": {
+        "operationId": "getRecordChanges",
+        "tags": ["Records"],
+        "summary": "Sync all puzzle frontiers",
+        "description": "Start with `1970-01-01T00:00:00Z` to load the current frontiers. Later requests return net changes across all puzzles. Records that joined and left during the interval are omitted.\n\nUse `record.id` as the key. Insert or replace each `ADD` and remove each `REMOVE` from your local frontier. Removed records remain in history with their original `enteredAt`. After applying the whole response, save the `X-Sync-Cursor` header as the next `since`, even for an empty array.",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "path",
+            "required": true,
+            "description": "Exclusive UTC timestamp in ISO 8601 format.",
+            "schema": { "type": "string", "format": "date-time" },
+            "example": "2026-01-01T00:00:00.000Z"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Net changes since the supplied timestamp, or an empty array if nothing changed.",
+            "headers": {
+              "X-Sync-Cursor": {
+                "description": "UTC timestamp to pass unchanged as the next `since`.",
+                "schema": { "type": "string", "format": "date-time" },
+                "example": "2026-01-01T00:01:00.000Z"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/RecordChange" } },
+                "example": [
+                  {
+                    "type": "REMOVE",
+                    "record": {
+                      "id": 1, "puzzleId": "P007",
+                      "score": { "C": 163, "G": 230, "A": 726, "I": 22, "T": false },
+                      "comment": "First working design", "enteredAt": 1767225600000,
+                      "active": false, "file": "/records/1/file"
+                    }
+                  },
+                  {
+                    "type": "ADD",
+                    "record": {
+                      "id": 2, "puzzleId": "P007",
+                      "score": { "C": 143, "G": 40, "A": 12, "I": 6, "T": true },
+                      "comment": "Trackless", "enteredAt": 1767225660000,
+                      "active": true, "file": "/records/2/file"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid synchronization timestamp.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "example": { "error": "invalid since" }
+              }
+            }
+          },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/records/{id}/file": {
       "get": {
         "operationId": "downloadSolution",
@@ -622,6 +687,14 @@
           "enteredAt": { "type": "integer", "format": "int64", "description": "Publication time in milliseconds since the Unix epoch." },
           "active": { "type": "boolean", "description": "True while the record holds a place on the current frontier." },
           "file": { "type": "string", "format": "uri-reference", "description": "Root-relative path to the original solution.", "examples": ["/records/1/file"] }
+        }
+      },
+      "RecordChange": {
+        "type": "object",
+        "required": ["type", "record"],
+        "properties": {
+          "type": { "type": "string", "enum": ["ADD", "REMOVE"] },
+          "record": { "$ref": "#/components/schemas/Record" }
         }
       },
       "ChampionMap": {

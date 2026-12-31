@@ -90,11 +90,12 @@ export class Usage {
 export function reserve(count, active, bodyBytes) {
   const segments = Math.ceil(count / SEGMENT)
   return {
-    storage: bodyBytes + 1024 * count + 8192,
+    // A retired record ID has up to 16 decimal digits and one JSON separator.
+    storage: bodyBytes + 1024 * count + 17 * active + 8192,
     requests: count + segments + 1,
-    reads: 32 + 4 * count + 2 * active + segments * 10,
-    // Record and three indexes, old frontier edits, progress and two-way staging.
-    writes: 16 + 4 * count + 2 * active + 4 * segments + 4 * Math.ceil(bodyBytes / PART_BYTES),
+    reads: 33 + 4 * count + 2 * active + segments * 10,
+    // One publication, records and indexes, old frontier edits, progress and two-way staging.
+    writes: 17 + 4 * count + 2 * active + 4 * segments + 4 * Math.ceil(bodyBytes / PART_BYTES),
     activeMs: 1000 + (count + Math.ceil(count / VERIFIER_COUNT)) * CPU_LIMIT_MS,
   }
 }

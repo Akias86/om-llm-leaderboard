@@ -158,6 +158,7 @@ test('a failed second insert rolls back first-puzzle edits and cleanup, then ret
     BEGIN SELECT RAISE(ABORT, 'injected conflict'); END`)
   await assert.rejects(queue.start(batch), /injected conflict/)
   assert.equal(store.allChampions(), summary)
+  assert.deepEqual(store.changes(old[0].enteredAt), { cursor: old[0].enteredAt, changes: [] })
   assert.deepEqual(store.current('P007'), old)
   assert.equal(store.rows('SELECT * FROM records').length, 1)
   assert.deepEqual(pending(store), [batch.id])
@@ -171,6 +172,42 @@ test('a failed second insert rolls back first-puzzle edits and cleanup, then ret
   assert.deepEqual(pending(store), [])
   assert.throws(() => store.publish(batch.id, []), /no longer pending/)
   assert.equal(store.rows('SELECT * FROM records').length, 3)
+})
+
+test('frontier sync uses a durable cursor per publication and cancels intermediate changes', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  const store = ledger(t)
+  const queue = new Queue(store, simulate)
+  assert.deepEqual(store.changes(0), { cursor: 0, changes: [] })
+  await queue.start(await receive(queue, 'P296'))
+  const { cursor: start, changes: initial } = store.changes(0)
+  await queue.start(await receive(queue, 'P007-dominated'))
+  const old = store.changes(start)
+  assert.deepEqual(old.changes, [{ type: 'ADD', record: store.current('P007')[0] }])
+  assert.ok(old.cursor > start)
+
+  const restored = new Ledger(store.storage)
+  const next = new Queue(restored, simulate)
+  await next.start(await receive(next, 'P007', 'P204'))
+  const delta = restored.changes(old.cursor)
+  const { cursor } = delta
+  assert.ok(cursor > old.cursor)
+  const adds = ['P007', 'P204'].map(p => ({ type: 'ADD', record: restored.current(p)[0] }))
+  assert.ok(adds.every(({ record }) => record.enteredAt === cursor))
+  assert.deepEqual(delta.changes, [
+    { type: 'REMOVE', record: { ...old.changes[0].record, active: false } }, ...adds,
+  ])
+  assert.deepEqual(restored.changes(start), { cursor, changes: adds })
+  await next.start(await receive(next, 'P007', 'P007-dominated', 'P007-overlap'))
+  assert.deepEqual(restored.changes(cursor), { cursor, changes: [] })
+  assert.deepEqual(restored.changes(old.cursor), delta)
+
+  // A pre-upgrade database has all published records but no retirement journal.
+  restored.sql.exec('DROP TABLE publications')
+  const upgraded = new Ledger(store.storage)
+  assert.deepEqual(upgraded.changes(old.cursor), delta)
+  assert.deepEqual(upgraded.changes(start), { cursor, changes: adds })
+  assert.deepEqual(upgraded.changes(0), { cursor, changes: [...initial, ...adds] })
 })
 
 test('champion summaries include every category, with only unique winning scores in ID order', t => {

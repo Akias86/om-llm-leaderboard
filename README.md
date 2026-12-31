@@ -61,6 +61,7 @@ curl "$api/submissions" \
 curl "$api/champions"
 curl "$api/puzzles/P007/frontier"
 curl "$api/puzzles/P007/history?limit=1"
+curl -i "$api/records/changes/1970-01-01T00:00:00Z"
 curl "$api/records/1/file" -o 1.solution
 ```
 
@@ -76,7 +77,16 @@ With an empty database, the second request to `/submissions` returns `SUCCESS`, 
 | `POST /submissions` | Waits for the batch to finish and returns `results` in input index order. |
 | `GET /puzzles/{id}/frontier` | Lists all current `records` for each manifold. Each value in `champions` is a record ID or `null` if the category has no winner. |
 | `GET /puzzles/{id}/history?limit=50&before=123` | Lists every record ever published for this puzzle, newest first. Omit `before` on the first page. Use `nextBefore` as the next `before` until it is `null`. Pages hold 1–100 records, with a default of 50. |
+| `GET /records/changes/{since}` | Returns net changes to all puzzle frontiers after a UTC timestamp. |
 | `GET /records/{id}/file` | Downloads the original file as `{id}.solution`. Here `id` is the record ID. |
+
+### Sync the frontiers
+
+Start with an empty local copy and call `GET /records/changes/1970-01-01T00:00:00Z`. This returns one `ADD` per current frontier record across all puzzles. Each array item contains `type` and the public `record`.
+
+Use `record.id` as the key. Insert or replace each `ADD` and delete each `REMOVE` from your local frontier. Save the **`X-Sync-Cursor`** response header together with the updated data. Pass it unchanged as the next `since` (exclusive), even after an empty array. Retry failed requests with the last saved cursor.
+
+The result compares two snapshots. A solution that entered and left between them appears only in puzzle history. To refresh category winners, fetch `/puzzles/{id}/frontier` for each distinct `record.puzzleId` in the changes.
 
 ### Read all category winners
 

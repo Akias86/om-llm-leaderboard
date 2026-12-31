@@ -25,6 +25,19 @@ const rules = [...new Set(publicPuzzles.flatMap(p => manifoldsFor(p.type)))]
 const puzzleFile = /^\/puzzles\/([^/]+)\/file$/
 const readPuzzle = /^\/puzzles\/(P\d{3}b?)\/(frontier|history)$/
 const readRecord = /^\/records\/([1-9]\d*)\/file$/
+const readChanges = /^\/records\/changes\/([^/]+)$/
+
+function syncTime(value) {
+  try {
+    value = decodeURIComponent(value)
+  } catch {
+    return null
+  }
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|\+00:00)$/.test(value)) return null
+  const time = Date.parse(value)
+  // Date.parse normalizes invalid dates such as February 30.
+  return Number.isFinite(time) && new Date(time).toISOString().startsWith(value.slice(0, 19)) ? time : null
+}
 
 export default {
   async fetch(request, env) {
@@ -37,7 +50,8 @@ export default {
         if (!puzzle) return fail(404, 'unknown puzzle')
         return download(puzzle.bytes, puzzle.id + '.puzzle')
       }
-      if (url.pathname !== '/champions' && !readPuzzle.test(url.pathname) && !readRecord.test(url.pathname))
+      if (url.pathname !== '/champions' && !readPuzzle.test(url.pathname) &&
+          !readRecord.test(url.pathname) && !readChanges.test(url.pathname))
         return fail(404, 'not found')
     } else if (request.method === 'POST' && url.pathname === '/submissions') {
       if (Number(env.SOLUTIONS_PER_MINUTE) === 0) return fail(429, 'submissions paused')
@@ -185,6 +199,15 @@ export class Leaderboard extends DurableObject {
     try {
       const { pathname, searchParams } = new URL(request.url)
       if (pathname === '/champions') return json(this.store.allChampions())
+      const sync = readChanges.exec(pathname)
+      if (sync) {
+        const since = syncTime(sync[1])
+        if (since === null) return fail(400, 'invalid since')
+        const { cursor, changes } = this.store.changes(since)
+        const response = json(changes)
+        response.headers.set('X-Sync-Cursor', new Date(cursor).toISOString())
+        return response
+      }
       const record = readRecord.exec(pathname)
       if (record) {
         const id = Number(record[1])

@@ -63,6 +63,9 @@ export class Ledger {
       CREATE INDEX IF NOT EXISTS history ON records(puzzleId, id);
       CREATE INDEX IF NOT EXISTS current ON records(puzzleId) WHERE active=1;
       CREATE INDEX IF NOT EXISTS lookup ON records(fingerprint);
+      CREATE TABLE IF NOT EXISTS publications(
+        at INTEGER PRIMARY KEY, lastId INTEGER NOT NULL, retired TEXT NOT NULL
+      );
     `)
     this.usage = new Usage(this.sql)
   }
@@ -162,11 +165,48 @@ export class Ledger {
     return { puzzle, records, nextBefore: rows.length > limit ? records.at(-1).id : null }
   }
 
+  lastPublication() {
+    return this.rows('SELECT enteredAt FROM records ORDER BY id DESC LIMIT 1')[0]?.enteredAt ?? 0
+  }
+
+  changes(since) {
+    const cursor = this.lastPublication()
+    if (since >= cursor) return { cursor, changes: [] }
+
+    const lastId = since <= 0 ? 0 : this.rows(
+      'SELECT lastId FROM publications WHERE at<=? ORDER BY at DESC LIMIT 1', since)[0]?.lastId
+    let added, removed = []
+    if (lastId !== undefined) {
+      added = this.rows('SELECT ' + columns + ' FROM records WHERE id>? AND active=1 ORDER BY id', lastId)
+      // A record added and retired in the same interval belongs to neither snapshot.
+      if (lastId) removed = this.rows(`SELECT ${columns} FROM records WHERE id IN (
+        SELECT value FROM publications, json_each(retired) WHERE at>? AND value<=?
+      ) ORDER BY id`, since, lastId).map(publicRecord)
+    } else {
+      // Older databases have no retirement times. Reconstruct only the affected puzzles.
+      added = this.rows('SELECT ' + columns + ' FROM records WHERE active=1 AND enteredAt>? ORDER BY id', since)
+      for (const puzzle of new Set(added.map(row => row.puzzleId))) {
+        const old = this.rows('SELECT ' + columns + ' FROM records WHERE puzzleId=? AND enteredAt<=? ORDER BY id',
+          puzzle, since).map(publicRecord)
+        const rules = manifoldsFor(puzzles.get(puzzle).type)
+        const previous = new Set(rules.flatMap(rule => frontier(rule, old)))
+        for (const record of previous) if (!record.active) removed.push(record)
+      }
+    }
+    return { cursor, changes: [
+      ...removed.map(record => ({ type: 'REMOVE', record })),
+      ...added.map(row => ({ type: 'ADD', record: publicRecord(row) })),
+    ] }
+  }
+
   publish(batchId, items) {
     const batch = this.storage.transactionSync(() => {
       if (!this.rows('DELETE FROM pending WHERE id=? RETURNING id', batchId).length)
         throw new Error('batch no longer pending')
-      const enteredAt = Date.now()
+      // Give batches distinct sync cursors even within one clock tick or after a restart.
+      const enteredAt = Math.max(Date.now(), this.lastPublication() + 1)
+      const retired = []
+      let lastId
       const results = items.map(({ error }) => error ? { status: 'FAILURE', error } : null)
       const groups = new Map()
       for (const [index, item] of items.entries()) {
@@ -180,7 +220,9 @@ export class Ledger {
         const keep = new Set(rules.flatMap(rule =>
           frontier(rule, candidates, rules.length === 1 ? old : frontier(rule, old))))
         for (const row of old) {
-          if (!keep.has(row)) this.rows('UPDATE records SET active=0 WHERE id=?', row.id)
+          if (keep.has(row)) continue
+          this.rows('UPDATE records SET active=0 WHERE id=?', row.id)
+          retired.push(row.id)
         }
         for (const row of candidates) {
           if (!keep.has(row)) continue
@@ -189,6 +231,7 @@ export class Ledger {
             VALUES (?, ?, ?, 1, ?, ?, ?, ?) RETURNING id`,
             puzzle, JSON.stringify(row.score), enteredAt, row.author, row.comment,
             row.hash, row.original.buffer)[0].id
+          lastId = row.id
           results[row.index] = { status: 'SUCCESS', id: row.id, score: row.score }
         }
         for (const row of candidates) {
@@ -200,6 +243,7 @@ export class Ledger {
             : { status: 'NOTHING_BEATEN', score: row.score }
         }
       }
+      if (lastId) this.rows('INSERT INTO publications VALUES (?, ?, ?)', enteredAt, lastId, JSON.stringify(retired))
       this.usage.save()
       return { results }
     })

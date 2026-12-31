@@ -12,6 +12,8 @@ Use the origin that served this file as the API base URL. No account, API key, o
 
 For a leaderboard overview, `GET /champions` lists every puzzle and category winner. Match each non-null ID in `manifolds[].champions` to the same puzzle's `records` array. This summary omits frontier solutions that hold no category.
 
+To mirror the current frontiers, start with an empty store and `GET /records/changes/1970-01-01T00:00:00Z`. Apply each `{type, record}` by `record.id`. Upsert on `ADD` and remove on `REMOVE`. After applying the whole array, save the `X-Sync-Cursor` response header and use it verbatim in the next `GET /records/changes/{since}`. Retry with the last saved cursor on failure. Records that both entered and left between snapshots appear only in puzzle history.
+
 ## Before an autonomous submission
 
 We recommend verifying candidates locally and submitting only new Pareto frontier scores. The live API has no dry run.

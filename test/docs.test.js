@@ -13,7 +13,7 @@ test('the English reference covers the public API with resolvable local referenc
   assert.deepEqual(operations.sort(), [
     'GET /champions',
     'GET /puzzles', 'GET /puzzles/{id}/file', 'GET /puzzles/{id}/frontier', 'GET /puzzles/{id}/history',
-    'GET /records/{id}/file', 'POST /submissions',
+    'GET /records/changes/{since}', 'GET /records/{id}/file', 'POST /submissions',
   ])
   const json = JSON.stringify(spec)
   for (const [, ref] of json.matchAll(/"\$ref":"([^"]+)"/g)) {
@@ -22,6 +22,19 @@ test('the English reference covers the public API with resolvable local referenc
   }
   for (const file of ['docs/docs.html', 'docs/llms.txt', 'docs/openapi.json'])
     assert.doesNotMatch(readFileSync(new URL('../' + file, import.meta.url), 'utf8'), /\p{Script=Han}/u)
+})
+
+test('the sync example matches the history records and cursor interval', () => {
+  const { parameters, responses } = spec.paths['/records/changes/{since}'].get
+  const { headers, content } = responses[200]
+  const changes = content['application/json'].example
+  const { firstPage, lastPage } = spec.paths['/puzzles/{id}/history'].get.responses[200].content['application/json'].examples
+  const [added] = firstPage.value.records
+  const [removed] = lastPage.value.records
+  assert.deepEqual(changes.find(c => c.type === 'ADD').record, added)
+  assert.deepEqual(changes.find(c => c.type === 'REMOVE').record, removed)
+  assert.equal(Date.parse(parameters[0].example), removed.enteredAt)
+  assert.equal(Date.parse(headers['X-Sync-Cursor'].example), added.enteredAt)
 })
 
 test('the English README links to 简体中文 and the Chinese README links back', () => {

@@ -50,6 +50,14 @@ try {
   })
   const entry = (file, i = 0) => ({ solution: file.toString('base64'), author: author + i, comment: '公开评论' + i })
   const read = async id => (await json('/puzzles/' + id + '/frontier')).manifolds[0]
+  const epoch = '1970-01-01T00:00:00Z'
+  async function sync(since = epoch) {
+    const response = await request('/records/changes/' + encodeURIComponent(since))
+    assert.equal(response.status, 200)
+    const cursor = response.headers.get('x-sync-cursor')
+    assert.equal(new Date(cursor).toISOString(), cursor)
+    return { cursor, changes: await response.json() }
+  }
   const root = await request('/', { redirect: 'manual' })
   assert.equal(root.status, 302)
   assert.equal(new URL(root.headers.get('location'), url).href, new URL('/docs', url).href)
@@ -99,6 +107,10 @@ try {
   assert.deepEqual((await read('P007')).records, [])
   await json('/puzzles/P999/frontier', 404)
   await json('/puzzles/P007/history?limit=0', 400)
+  assert.deepEqual(await sync(), { cursor: new Date(0).toISOString(), changes: [] })
+  for (const invalid of ['0', '2026-01-01', '2026-02-30T00:00:00Z', '2026-01-01T00:00:00', '%zz'])
+    assert.deepEqual(await json('/records/changes/' + invalid, 400), { error: 'invalid since' })
+  await json('/records/changes/' + epoch, 405, { method: 'POST' })
   await json('/records/1/file', 404)
   assert.equal((await post('invalid', 415)).error, 'expected application/json or multipart/form-data')
   await postJson([], 400)
@@ -116,6 +128,8 @@ try {
 
   const [first] = (await postJson(entry(old))).results
   assert.equal(first.status, 'SUCCESS')
+  const initial = await sync()
+  assert.deepEqual(initial.changes, [{ type: 'ADD', record: (await read('P007')).records[0] }])
   assert.equal((await read('P007')).champions.TI, null)
   assert.deepEqual((await json('/champions')).puzzles[0],
     spec.paths['/champions'].get.responses[200].content['application/json'].example.puzzles[0])
@@ -154,6 +168,11 @@ try {
   assert.equal(history.nextBefore, null)
   assert.equal(history.records[0].id, first.id)
   assert.equal(history.records[0].active, false)
+  const adds = [current, prod].map(({ records }) => ({ type: 'ADD', record: records[0] }))
+  const delta = await sync(initial.cursor)
+  assert.deepEqual(delta.changes, [{ type: 'REMOVE', record: history.records[0] }, ...adds])
+  assert.deepEqual(await sync(), { cursor: delta.cursor, changes: adds })
+  assert.deepEqual(await sync(delta.cursor), { cursor: delta.cursor, changes: [] })
   for (const [record, bytes] of [[history.records[0], old], [page.records[0], best]]) {
     assert.equal(record.file, '/records/' + record.id + '/file')
     const file = await request(record.file)
@@ -179,6 +198,7 @@ try {
   const interrupted = Array(33).fill(entry(padded))
   interrupted[0] = { ...interrupted[0], comment: 'before restart' }
   await postJson(interrupted, 503)
+  assert.deepEqual(await sync(delta.cursor), { cursor: delta.cursor, changes: [] })
   assert.deepEqual(await json('/champions'), summary)
   assert.equal((await db.exec('SELECT id FROM pending')).length, 1)
   assert.deepEqual(await db.exec('SELECT COUNT(*) AS n FROM pending_parts'), [{ n: 2 }])
@@ -205,8 +225,9 @@ try {
   assert.deepEqual(await db.exec('SELECT * FROM progress'), [])
   const after = (await json('/puzzles/P296/history')).records
   assert.deepEqual(after.map(r => [r.id, r.comment]), [[same.id, 'before restart']])
+  assert.deepEqual((await sync(delta.cursor)).changes, [{ type: 'ADD', record: after[0] }])
   assert.deepEqual(await db.exec('SELECT id FROM pending'), [])
-  console.log('Local Worker smoke test passed (JSON, multipart, rollback, restart, Wasm, history, downloads, quotas).')
+  console.log('Local Worker smoke test passed (JSON, multipart, rollback, restart, Wasm, history, sync, downloads, quotas).')
 } catch (error) {
   server.debug()
   throw error
