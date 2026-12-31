@@ -10,6 +10,7 @@ const record = (id, C, G, A, I, T = true) => ({ id, score: { C, G, A, I, T } })
 test('catalog contains only canonical official puzzles, including suffixed IDs', () => {
   assert.equal(puzzles.size, 183)
   const counts = {}
+  const polymers = {}
   let total = 0
   const decoder = new TextDecoder()
   for (const [id, puzzle] of puzzles) {
@@ -22,7 +23,10 @@ test('catalog contains only canonical official puzzles, including suffixed IDs',
     total += bytes.length
     const byType = counts[collection] ??= [0, 0, 0]
     byType[['normal', 'polymer', 'production'].indexOf(type)]++
+    if (type === 'polymer') polymers[puzzle.polymerType] = (polymers[puzzle.polymerType] ?? 0) + 1
+    else assert.ok(!('polymerType' in puzzle))
   }
+  assert.deepEqual(polymers, { POLYMER_HEIGHT: 25, POLYMER_WIDTH: 5, POLYMER_SKEW: 1 })
   assert.equal(total, 31132)
   assert.deepEqual(counts, {
     Campaign: [30, 6, 11],

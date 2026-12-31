@@ -1,4 +1,4 @@
-import { puzzles } from './catalog.js'
+import { publicPuzzles, puzzles } from './catalog.js'
 import { champions, frontier, manifoldsFor } from './rules.js'
 import { equalBytes, prepare } from './solution.js'
 import { PART_BYTES, reserve, Usage } from './usage.js'
@@ -10,6 +10,14 @@ function publicRecord(row) {
     ...row, score: JSON.parse(row.score), active: Boolean(row.active),
     file: '/records/' + row.id + '/file',
   }
+}
+
+function rankManifolds(type, active) {
+  const rules = manifoldsFor(type)
+  return rules.map(rule => {
+    const records = rules.length === 1 ? active : frontier(rule, active)
+    return { id: rule.id, records, champions: champions(rule, records) }
+  })
 }
 
 export class Ledger {
@@ -130,12 +138,21 @@ export class Ledger {
   }
 
   standings(puzzle) {
-    const rules = manifoldsFor(puzzles.get(puzzle).type)
-    const active = this.current(puzzle)
-    return { puzzle, manifolds: rules.map(rule => {
-      const records = rules.length === 1 ? active : frontier(rule, active)
-      return { id: rule.id, records, champions: champions(rule, records) }
+    return { puzzle, manifolds: rankManifolds(puzzles.get(puzzle).type, this.current(puzzle)) }
+  }
+
+  allChampions() {
+    if (this.championSummary) return this.championSummary
+    const rows = this.rows('SELECT puzzleId, id, score FROM records WHERE active=1 ORDER BY puzzleId, id')
+    const byPuzzle = Map.groupBy(rows, row => row.puzzleId)
+    this.championSummary = { puzzles: publicPuzzles.map(puzzle => {
+      const active = (byPuzzle.get(puzzle.id) ?? []).map(row => ({ id: row.id, score: JSON.parse(row.score) }))
+      const manifolds = rankManifolds(puzzle.type, active).map(({ id, champions }) => ({ id, champions }))
+      const winners = new Set(manifolds.flatMap(m => Object.values(m.champions)))
+      const records = active.filter(record => winners.has(record.id))
+      return { ...puzzle, manifolds, records }
     }) }
+    return this.championSummary
   }
 
   history(puzzle, before, limit) {
@@ -146,7 +163,7 @@ export class Ledger {
   }
 
   publish(batchId, items) {
-    return this.storage.transactionSync(() => {
+    const batch = this.storage.transactionSync(() => {
       if (!this.rows('DELETE FROM pending WHERE id=? RETURNING id', batchId).length)
         throw new Error('batch no longer pending')
       const enteredAt = Date.now()
@@ -186,5 +203,7 @@ export class Ledger {
       this.usage.save()
       return { results }
     })
+    if (batch.results.some(item => item.status === 'SUCCESS')) this.championSummary = null
+    return batch
   }
 }

@@ -77,6 +77,13 @@ try {
   assert.ok(reference.includes('solution[0]') && reference.includes('ALREADY_PRESENT'))
   const catalog = await json('/puzzles')
   assert.equal(catalog.puzzles.length, 183)
+  const empty = await json('/champions')
+  assert.deepEqual(empty.puzzles.map(p => p.group), catalog.puzzles.map(p => p.group))
+  assert.deepEqual(empty.puzzles.map(p => p.polymerType), catalog.puzzles.map(p => p.polymerType))
+  assert.equal(catalog.puzzles.find(p => p.id === 'P310').polymerType, 'POLYMER_SKEW')
+  assert.ok(empty.puzzles.every(p => p.records.length === 0 &&
+    p.manifolds.every(m => Object.values(m.champions).every(id => id === null))))
+  await json('/champions', 405, { method: 'POST' })
   assert.ok(guide.includes('GET /puzzles/{id}/file'))
   for (const { id, file } of catalog.puzzles) {
     assert.equal(file, `/puzzles/${id}/file`)
@@ -110,6 +117,8 @@ try {
   const [first] = (await postJson(entry(old))).results
   assert.equal(first.status, 'SUCCESS')
   assert.equal((await read('P007')).champions.TI, null)
+  assert.deepEqual((await json('/champions')).puzzles[0],
+    spec.paths['/champions'].get.responses[200].content['application/json'].example.puzzles[0])
   await server.getWorker().evictDurableObject('BOARD', { name: 'official' })
   const mixed = await postJson([entry(best), { solution: 'bad!', author },
     entry(fixture('P204'), 2), entry(renamed), entry(fixture('P007-overlap')), entry(best.subarray(0, 11))])
@@ -131,6 +140,12 @@ try {
   assert.equal(prod.id, '@iV')
   assert.equal(prod.champions.Sum, production.id)
   assert.equal(Object.keys(prod.champions).length, 8)
+  const summary = await json('/champions')
+  for (const [puzzle, { id, champions, records }] of [['P007', current], ['P204', prod]]) {
+    const row = summary.puzzles.find(p => p.id === puzzle)
+    assert.deepEqual(row.manifolds, [{ id, champions }])
+    assert.deepEqual(row.records, records.map(({ id, score }) => ({ id, score })))
+  }
 
   const page = await json('/puzzles/P007/history?limit=1')
   assert.equal(page.records[0].id, winner.id)
@@ -164,6 +179,7 @@ try {
   const interrupted = Array(33).fill(entry(padded))
   interrupted[0] = { ...interrupted[0], comment: 'before restart' }
   await postJson(interrupted, 503)
+  assert.deepEqual(await json('/champions'), summary)
   assert.equal((await db.exec('SELECT id FROM pending')).length, 1)
   assert.deepEqual(await db.exec('SELECT COUNT(*) AS n FROM pending_parts'), [{ n: 2 }])
   // Out-of-order completions can leave an empty position before the last index.
@@ -174,6 +190,7 @@ try {
   await server.getWorker().evictDurableObject('BOARD', { name: 'official' })
   const same = (await post(form(fixture('P296')))).results[0]
   assert.equal(same.status, 'ALREADY_PRESENT')
+  assert.equal((await json('/champions')).puzzles.find(p => p.id === 'P296').records[0].id, same.id)
   assert.deepEqual(await db.exec('SELECT * FROM pending_parts'), [])
   const [usage] = await db.exec('SELECT * FROM usage')
   assert.ok(usage.requests > 10 && usage.reads > 10 && usage.writes > 10)

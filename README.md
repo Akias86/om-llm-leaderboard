@@ -58,6 +58,7 @@ curl "$api/submissions" \
   -F 'solution[1]=@test/fixtures/P204.solution' -F 'author[1]=demo' \
   -F 'solution[2]=@test/fixtures/P007-overlap.solution' -F 'author[2]=demo'
 
+curl "$api/champions"
 curl "$api/puzzles/P007/frontier"
 curl "$api/puzzles/P007/history?limit=1"
 curl "$api/records/1/file" -o 1.solution
@@ -69,12 +70,21 @@ With an empty database, the second request to `/submissions` returns `SUCCESS`, 
 
 | Method and path | Result |
 | --- | --- |
-| `GET /puzzles` | Returns the `puzzles` catalog with each puzzle's `file` path and the ranking rules in `manifolds`. Use the full puzzle ID, including any suffix such as the `b` in `P030b`. |
+| `GET /puzzles` | Returns the `puzzles` catalog with each puzzle's chapter or issue (`group`), `file` path and the ranking rules in `manifolds`. Use the full puzzle ID, including any suffix such as the `b` in `P030b`. |
+| `GET /champions` | Lists all puzzles in catalog order with the current winner of every applicable category. |
 | `GET /puzzles/{id}/file` | Downloads the exact binary `{id}.puzzle` used for verification. Unknown IDs return 404. |
 | `POST /submissions` | Waits for the batch to finish and returns `results` in input index order. |
 | `GET /puzzles/{id}/frontier` | Lists all current `records` for each manifold. Each value in `champions` is a record ID or `null` if the category has no winner. |
 | `GET /puzzles/{id}/history?limit=50&before=123` | Lists every record ever published for this puzzle, newest first. Omit `before` on the first page. Use `nextBefore` as the next `before` until it is `null`. Pages hold 1–100 records, with a default of 50. |
 | `GET /records/{id}/file` | Downloads the original file as `{id}.solution`. Here `id` is the record ID. |
+
+### Read all category winners
+
+`GET /champions` returns `puzzles` in the same order as `GET /puzzles`. Both endpoints include each puzzle's `id`, `name`, `type`, `collection` and `group`. Only puzzles with `type: "polymer"` also include `polymerType` for display (`POLYMER_HEIGHT`, `POLYMER_WIDTH` or `POLYMER_SKEW`).
+
+Look up each winner ID from `manifolds[].champions` in that puzzle's `records` array. Each winning record appears once with its `id` and verified `score`, even if it wins multiple categories.
+
+An unplayed puzzle has an empty `records` array. All applicable categories appear, with `null` when no solution qualifies. To compare against the full frontier, including solutions with no category wins, use `GET /puzzles/{id}/frontier`.
 
 ### Submit one solution or a batch
 

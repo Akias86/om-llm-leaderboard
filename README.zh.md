@@ -58,6 +58,7 @@ curl "$api/submissions" \
   -F 'solution[1]=@test/fixtures/P204.solution' -F 'author[1]=demo' \
   -F 'solution[2]=@test/fixtures/P007-overlap.solution' -F 'author[2]=demo'
 
+curl "$api/champions"
 curl "$api/puzzles/P007/frontier"
 curl "$api/puzzles/P007/history?limit=1"
 curl "$api/records/1/file" -o 1.solution
@@ -69,12 +70,21 @@ curl "$api/records/1/file" -o 1.solution
 
 | 方法与路径 | 返回内容 |
 | --- | --- |
-| `GET /puzzles` | `puzzles` 包含关卡目录和各题的 `file` 路径，`manifolds` 包含流型和判榜规则。请使用完整的关卡 ID，包括后缀，例如 `P030b` 末尾的 `b`。 |
+| `GET /puzzles` | `puzzles` 包含关卡目录、章节或期号（`group`）和各题的 `file` 路径，`manifolds` 包含流型和判榜规则。请使用完整的关卡 ID，包括后缀，例如 `P030b` 末尾的 `b`。 |
+| `GET /champions` | 按目录顺序列出所有关卡及各题全部适用类别的当前冠军。 |
 | `GET /puzzles/{id}/file` | 下载验证器使用的二进制谜题文件 `{id}.puzzle`。关卡不存在时返回 404。 |
 | `POST /submissions` | 同步等待整批判榜完成，按输入下标顺序返回 `results`。 |
 | `GET /puzzles/{id}/frontier` | 按流型列出当前前沿的全部 `records`。`champions` 中每个类别的值为冠军记录 ID，无冠军时为 `null`。 |
 | `GET /puzzles/{id}/history?limit=50&before=123` | 按发布时间从新到旧列出该关所有曾入榜的记录。第一页省略 `before`，之后把 `nextBefore` 作为下一页的 `before`，直到它为 `null`。每页 1–100 条，默认 50 条。 |
 | `GET /records/{id}/file` | 下载入榜时提交的解法原件 `{id}.solution`。这里的 `id` 是记录 ID。 |
+
+### 查询全部类别冠军
+
+`GET /champions` 返回的 `puzzles` 与 `GET /puzzles` 顺序一致。两个接口都返回每题的 `id`、`name`、`type`、`collection` 和 `group`。仅聚合物关（`type: "polymer"`）附带用于显示的 `polymerType`，取值为 `POLYMER_HEIGHT`、`POLYMER_WIDTH` 或 `POLYMER_SKEW`。
+
+从 `manifolds[].champions` 取得各类别的冠军 ID，再到该题的 `records` 中查找对应的 `id` 和验证成绩 `score`。同一解法获得多个类别的冠军时，成绩只列一次。
+
+空榜关卡的 `records` 为空数组。所有适用类别都会保留，没有符合条件的解法时值为 `null`。要比较完整前沿，包括没有获得类别冠军的解法，请查询 `GET /puzzles/{id}/frontier`。
 
 ### 单份与批量投稿
 

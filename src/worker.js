@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import wasm from './omsim.wasm'
 import { verifierPool, verify } from './verify.js'
-import { puzzles } from './catalog.js'
+import { publicPuzzles, puzzles } from './catalog.js'
 import { manifoldsFor } from './rules.js'
 import { Ledger } from './ledger.js'
 import { Queue } from './queue.js'
@@ -19,9 +19,9 @@ const download = (bytes, filename) => new Response(bytes, { headers: {
 } })
 const UPLOAD_MEMORY = 24 * 1024 * 1024
 
-const catalog = Array.from(puzzles.values(), ({ id, name, type, collection }) =>
-  ({ id, name, type, collection, file: `/puzzles/${id}/file`, manifolds: manifoldsFor(type).map(m => m.id) }))
-const rules = [...new Set(Array.from(puzzles.values()).flatMap(p => manifoldsFor(p.type)))]
+const catalog = publicPuzzles.map(p =>
+  ({ ...p, file: `/puzzles/${p.id}/file`, manifolds: manifoldsFor(p.type).map(m => m.id) }))
+const rules = [...new Set(publicPuzzles.flatMap(p => manifoldsFor(p.type)))]
 const puzzleFile = /^\/puzzles\/([^/]+)\/file$/
 const readPuzzle = /^\/puzzles\/(P\d{3}b?)\/(frontier|history)$/
 const readRecord = /^\/records\/([1-9]\d*)\/file$/
@@ -37,7 +37,8 @@ export default {
         if (!puzzle) return fail(404, 'unknown puzzle')
         return download(puzzle.bytes, puzzle.id + '.puzzle')
       }
-      if (!readPuzzle.test(url.pathname) && !readRecord.test(url.pathname)) return fail(404, 'not found')
+      if (url.pathname !== '/champions' && !readPuzzle.test(url.pathname) && !readRecord.test(url.pathname))
+        return fail(404, 'not found')
     } else if (request.method === 'POST' && url.pathname === '/submissions') {
       if (Number(env.SOLUTIONS_PER_MINUTE) === 0) return fail(429, 'submissions paused')
       const limit = bodyLimit(request.headers.get('content-type'))
@@ -183,6 +184,7 @@ export class Leaderboard extends DurableObject {
     const finish = this.store.usage.begin()
     try {
       const { pathname, searchParams } = new URL(request.url)
+      if (pathname === '/champions') return json(this.store.allChampions())
       const record = readRecord.exec(pathname)
       if (record) {
         const id = Number(record[1])

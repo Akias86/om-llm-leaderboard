@@ -28,9 +28,9 @@
                 "schema": { "$ref": "#/components/schemas/Catalog" },
                 "example": {
                   "puzzles": [
-                    { "id": "P007", "name": "Stabilized Water", "type": "normal", "collection": "Campaign", "manifolds": ["@aV"], "file": "/puzzles/P007/file" },
-                    { "id": "P204", "name": "Saverio's Transformer", "type": "production", "collection": "De Re Metallica", "manifolds": ["@iV"], "file": "/puzzles/P204/file" },
-                    { "id": "P296", "name": "Durable Stitching", "type": "polymer", "collection": "Journal CVIII", "manifolds": ["@aV"], "file": "/puzzles/P296/file" }
+                    { "id": "P007", "name": "Stabilized Water", "type": "normal", "collection": "Campaign", "group": "Chapter I", "manifolds": ["@aV"], "file": "/puzzles/P007/file" },
+                    { "id": "P204", "name": "Saverio's Transformer", "type": "production", "collection": "De Re Metallica", "group": "DRM Chapter I", "manifolds": ["@iV"], "file": "/puzzles/P204/file" },
+                    { "id": "P296", "name": "Durable Stitching", "type": "polymer", "polymerType": "POLYMER_HEIGHT", "collection": "Journal CVIII", "group": "CVIII Issue IX", "manifolds": ["@aV"], "file": "/puzzles/P296/file" }
                   ],
                   "manifolds": [
                     {
@@ -75,6 +75,45 @@
               }
             }
           }
+        }
+      }
+    },
+    "/champions": {
+      "get": {
+        "operationId": "listChampions",
+        "tags": ["Puzzles"],
+        "summary": "List category winners for every puzzle",
+        "description": "Returns all puzzles in catalog order, including unplayed puzzles. For each puzzle, look up each non-null winner ID from `manifolds[].champions` in the puzzle's `records` array. Each winning score appears once even when it wins several categories. Use `GET /puzzles/{id}/frontier` to see all undominated solutions, including those with no category wins.",
+        "responses": {
+          "200": {
+            "description": "One snapshot of all current winners. The example shows one puzzle with a single tracked solution.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["puzzles"],
+                  "properties": {
+                    "puzzles": { "type": "array", "items": { "$ref": "#/components/schemas/PuzzleChampions" } }
+                  }
+                },
+                "example": {
+                  "puzzles": [{
+                    "id": "P007", "name": "Stabilized Water", "type": "normal", "collection": "Campaign", "group": "Chapter I",
+                    "manifolds": [{
+                      "id": "@aV",
+                      "champions": {
+                        "CG": 1, "GC": 1, "CA": 1, "AC": 1, "GA": 1, "AG": 1,
+                        "IC": 1, "IG": 1, "IA": 1, "TC": null, "TG": null, "TA": null, "TI": null,
+                        "Sum": 1, "Sum4": 1
+                      }
+                    }],
+                    "records": [{ "id": 1, "score": { "C": 163, "G": 230, "A": 726, "I": 22, "T": false } }]
+                  }]
+                }
+              }
+            }
+          },
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
     },
@@ -502,12 +541,14 @@
       },
       "Puzzle": {
         "type": "object",
-        "required": ["id", "name", "type", "collection", "manifolds", "file"],
+        "required": ["id", "name", "type", "collection", "group", "manifolds", "file"],
         "properties": {
           "id": { "type": "string", "pattern": "^P[0-9]{3}b?$", "examples": ["P007", "P030b"] },
           "name": { "type": "string", "examples": ["Stabilized Water"] },
           "type": { "$ref": "#/components/schemas/PuzzleType" },
+          "polymerType": { "$ref": "#/components/schemas/PolymerType" },
           "collection": { "type": "string", "examples": ["Campaign", "De Re Metallica", "Journal XCIX", "Journal CVIII"] },
+          "group": { "type": "string", "description": "Chapter or issue within a collection.", "examples": ["Chapter I", "CVIII Issue IX"] },
           "manifolds": {
             "type": "array",
             "description": "IDs of the applicable rule definitions in the catalog.",
@@ -519,6 +560,11 @@
       "PuzzleType": {
         "type": "string",
         "enum": ["normal", "polymer", "production"]
+      },
+      "PolymerType": {
+        "type": "string",
+        "description": "Display subtype provided only for polymer puzzles. All three use the same polymer ranking rules.",
+        "enum": ["POLYMER_HEIGHT", "POLYMER_WIDTH", "POLYMER_SKEW"]
       },
       "Manifold": {
         "type": "object",
@@ -578,6 +624,46 @@
           "file": { "type": "string", "format": "uri-reference", "description": "Root-relative path to the original solution.", "examples": ["/records/1/file"] }
         }
       },
+      "ChampionMap": {
+        "type": "object",
+        "description": "Category ID to winning record ID. Every applicable category appears, with null where no entry qualifies.",
+        "additionalProperties": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 }
+      },
+      "PuzzleChampions": {
+        "type": "object",
+        "required": ["id", "name", "type", "collection", "group", "manifolds", "records"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^P[0-9]{3}b?$" },
+          "name": { "type": "string" },
+          "type": { "$ref": "#/components/schemas/PuzzleType" },
+          "polymerType": { "$ref": "#/components/schemas/PolymerType" },
+          "collection": { "type": "string" },
+          "group": { "type": "string", "description": "Chapter or issue within a collection." },
+          "manifolds": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "champions"],
+              "properties": {
+                "id": { "type": "string", "examples": ["@aV", "@iV"] },
+                "champions": { "$ref": "#/components/schemas/ChampionMap" }
+              }
+            }
+          },
+          "records": {
+            "type": "array",
+            "description": "Winning records only, in ascending ID order. Empty for an unplayed puzzle.",
+            "items": {
+              "type": "object",
+              "required": ["id", "score"],
+              "properties": {
+                "id": { "$ref": "#/components/schemas/RecordId" },
+                "score": { "$ref": "#/components/schemas/Score" }
+              }
+            }
+          }
+        }
+      },
       "Frontier": {
         "type": "object",
         "required": ["puzzle", "manifolds"],
@@ -591,11 +677,7 @@
               "properties": {
                 "id": { "type": "string", "description": "Manifold ID from the catalog.", "examples": ["@aV"] },
                 "records": { "type": "array", "description": "All current frontier entries in ascending record ID order.", "items": { "$ref": "#/components/schemas/Record" } },
-                "champions": {
-                  "type": "object",
-                  "description": "Category ID to winning record ID. Every category appears, with null where no entry qualifies.",
-                  "additionalProperties": { "type": ["integer", "null"], "minimum": 1 }
-                }
+                "champions": { "$ref": "#/components/schemas/ChampionMap" }
               }
             }
           }

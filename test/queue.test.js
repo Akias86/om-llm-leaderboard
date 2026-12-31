@@ -152,18 +152,61 @@ test('a failed second insert rolls back first-puzzle edits and cleanup, then ret
   const queue = new Queue(store, simulate)
   await queue.start(await receive(queue, 'P007-dominated'))
   const old = store.current('P007')
+  const summary = store.allChampions()
   const batch = await receive(queue, 'P007', 'P204')
   store.sql.exec(`CREATE TRIGGER conflict BEFORE INSERT ON records WHEN NEW.puzzleId='P204'
     BEGIN SELECT RAISE(ABORT, 'injected conflict'); END`)
   await assert.rejects(queue.start(batch), /injected conflict/)
+  assert.equal(store.allChampions(), summary)
   assert.deepEqual(store.current('P007'), old)
   assert.equal(store.rows('SELECT * FROM records').length, 1)
   assert.deepEqual(pending(store), [batch.id])
   store.sql.exec('DROP TRIGGER conflict')
   assert.deepEqual(statuses(await queue.start(batch)), ['SUCCESS', 'SUCCESS'])
+  const updated = store.allChampions()
+  for (const id of ['P007', 'P204']) {
+    const [{ id: winner, score }] = store.current(id)
+    assert.deepEqual(updated.puzzles.find(p => p.id === id).records, [{ id: winner, score }])
+  }
   assert.deepEqual(pending(store), [])
   assert.throws(() => store.publish(batch.id, []), /no longer pending/)
   assert.equal(store.rows('SELECT * FROM records').length, 3)
+})
+
+test('champion summaries include every category, with only unique winning scores in ID order', t => {
+  const store = ledger(t)
+  const item = (C, G, A, I) => ({
+    puzzleId: 'P007', score: { C, G, A, I, T: false },
+    comment: 'public', author: 'private', hash: 'hash', original: new Uint8Array(1),
+  })
+  const submit = (...items) => store.publish(store.enqueue('test', new ArrayBuffer(1)), items)
+  const first = item(80, 150, 40, 16)
+  submit(first, item(100, 130, 45, 18), item(120, 110, 50, 20))
+  const summary = store.allChampions()
+  assert.deepEqual(summary.puzzles.map(p => p.id), [...puzzles.keys()])
+  assert.equal(new Set(summary.puzzles.map(p => p.group)).size, 33)
+  let positions = 0
+  for (const puzzle of summary.puzzles) {
+    const { id, name, type, collection, group, polymerType } = puzzles.get(puzzle.id)
+    assert.ok(group)
+    const { manifolds } = store.standings(id)
+    const winners = new Set(manifolds.flatMap(m => Object.values(m.champions)))
+    const records = store.current(id).filter(r => winners.has(r.id)).map(({ id, score }) => ({ id, score }))
+    assert.deepEqual(puzzle, {
+      id, name, type, collection, group, ...(type === 'polymer' && { polymerType }), records,
+      manifolds: manifolds.map(({ id, champions }) => ({ id, champions })),
+    })
+    for (const m of puzzle.manifolds) positions += Object.keys(m.champions).length
+  }
+  assert.equal(positions, 2549)
+  const water = summary.puzzles.find(p => p.id === 'P007')
+  assert.equal(store.current('P007').length, 3)
+  assert.deepEqual(water.records.map(r => r.id), [1, 3])
+  assert.equal(water.manifolds[0].champions.TC, null)
+  assert.deepEqual(statuses(submit(first)), ['ALREADY_PRESENT'])
+  const reads = store.usage.totals.reads
+  assert.equal(store.allChampions(), summary)
+  assert.equal(store.usage.totals.reads, reads)
 })
 
 test('losers and errors are removed, including all-rejected batches', async t => {

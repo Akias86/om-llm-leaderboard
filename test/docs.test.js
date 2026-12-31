@@ -11,6 +11,7 @@ test('the English reference covers the public API with resolvable local referenc
   const operations = Object.entries(spec.paths).flatMap(([path, methods]) =>
     Object.keys(methods).map(method => method.toUpperCase() + ' ' + path))
   assert.deepEqual(operations.sort(), [
+    'GET /champions',
     'GET /puzzles', 'GET /puzzles/{id}/file', 'GET /puzzles/{id}/frontier', 'GET /puzzles/{id}/history',
     'GET /records/{id}/file', 'POST /submissions',
   ])
@@ -69,9 +70,9 @@ test('interactive samples require the user to supply an author for each entry', 
 test('published puzzle and scoring examples match the bundled rules', () => {
   const example = spec.paths['/puzzles'].get.responses[200].content['application/json'].example
   for (const puzzle of example.puzzles) {
-    const { id, name, type, collection } = puzzles.get(puzzle.id)
+    const { bytes, ...metadata } = puzzles.get(puzzle.id)
     assert.deepEqual(puzzle, {
-      id, name, type, collection, manifolds: manifoldsFor(type).map(m => m.id), file: `/puzzles/${id}/file`,
+      ...metadata, manifolds: manifoldsFor(metadata.type).map(m => m.id), file: `/puzzles/${metadata.id}/file`,
     })
   }
   for (const manifold of example.manifolds)

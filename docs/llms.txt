@@ -10,6 +10,8 @@ Use the origin that served this file as the API base URL. No account, API key, o
 - [OpenAPI 3.1](/openapi.json) — Machine-readable contract for all endpoints.
 - [Interactive reference](/docs) — Send live requests and inspect responses.
 
+For a leaderboard overview, `GET /champions` lists every puzzle and category winner. Match each non-null ID in `manifolds[].champions` to the same puzzle's `records` array. This summary omits frontier solutions that hold no category.
+
 ## Before an autonomous submission
 
 We recommend verifying candidates locally and submitting only new Pareto frontier scores. The live API has no dry run.
