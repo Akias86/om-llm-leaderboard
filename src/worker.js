@@ -1,0 +1,210 @@
+import { DurableObject } from 'cloudflare:workers'
+import wasm from './omsim.wasm'
+import { verifierPool, verify } from './verify.js'
+import { puzzles } from './catalog.js'
+import { manifoldsFor } from './rules.js'
+import { Ledger } from './ledger.js'
+import { Queue } from './queue.js'
+import { reserve } from './usage.js'
+import { bodyLimit, parseBatch, readBody, RequestError } from './submission.js'
+
+const json = (data, status = 200) => Response.json(data, {
+  status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' },
+})
+const fail = (status, error) => json({ error }, status)
+const download = (bytes, filename) => new Response(bytes, { headers: {
+  'content-type': 'application/octet-stream',
+  'content-disposition': `attachment; filename="${filename}"`,
+  'x-content-type-options': 'nosniff',
+} })
+const UPLOAD_MEMORY = 24 * 1024 * 1024
+
+const catalog = Array.from(puzzles.values(), ({ id, name, type, collection }) =>
+  ({ id, name, type, collection, file: `/puzzles/${id}/file`, manifolds: manifoldsFor(type).map(m => m.id) }))
+const rules = [...new Set(Array.from(puzzles.values()).flatMap(p => manifoldsFor(p.type)))]
+const puzzleFile = /^\/puzzles\/([^/]+)\/file$/
+const readPuzzle = /^\/puzzles\/(P\d{3}b?)\/(frontier|history)$/
+const readRecord = /^\/records\/([1-9]\d*)\/file$/
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url)
+    if (request.method === 'GET') {
+      if (url.pathname === '/puzzles') return json({ puzzles: catalog, manifolds: rules })
+      const file = puzzleFile.exec(url.pathname)
+      if (file) {
+        const puzzle = puzzles.get(file[1])
+        if (!puzzle) return fail(404, 'unknown puzzle')
+        return download(puzzle.bytes, puzzle.id + '.puzzle')
+      }
+      if (!readPuzzle.test(url.pathname) && !readRecord.test(url.pathname)) return fail(404, 'not found')
+    } else if (request.method === 'POST' && url.pathname === '/submissions') {
+      if (Number(env.SOLUTIONS_PER_MINUTE) === 0) return fail(429, 'submissions paused')
+      const limit = bodyLimit(request.headers.get('content-type'))
+      if (!limit) return fail(415, 'expected application/json or multipart/form-data')
+      if (Number(request.headers.get('content-length')) > limit) return fail(413, 'batch too large')
+      const key = request.headers.get('cf-connecting-ip') ?? 'local'
+      if (!(await env.SUBMIT_LIMIT.limit({ key })).success) return fail(429, 'slow down')
+    } else return fail(405, 'method not allowed')
+    try {
+      const board = env.BOARD.getByName('official')
+      // Transfer the upload stream only after the board checks its budget.
+      if (request.method === 'POST') {
+        const { data, status } = await board.upload(Number(request.headers.get('content-length')) || 1, () => request)
+        return json(data, status)
+      }
+      return await board.fetch(request)
+    } catch (error) {
+      if (request.method === 'POST') {
+        console.error('Submission interrupted', error?.name)
+        return fail(503, 'service unavailable, submission status unknown')
+      }
+      return fail(503, 'service unavailable')
+    }
+  },
+}
+
+export class Verifier extends DurableObject {
+  simulate(id, canonical) {
+    return verify(wasm, puzzles.get(id).bytes, canonical)
+  }
+}
+
+export class Leaderboard extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env)
+    this.store = new Ledger(ctx.storage)
+    this.queue = new Queue(this.store, verifierPool(env.VERIFIER, this.store.usage))
+    this.uploadBytes = 0
+    ctx.blockConcurrencyWhile(async () => {
+      await this.queue.restore()
+      if (this.queue.jobs.size && await ctx.storage.getAlarm() === null)
+        await this.wakeLater(Date.now() + 60_000)
+    })
+  }
+
+  async wakeLater(at) {
+    if (at === undefined) {
+      const scheduled = await this.ctx.storage.getAlarm()
+      at = Date.now() + 60_000
+      if (scheduled !== null && scheduled <= at) return
+    }
+    await this.ctx.storage.setAlarm(at)
+    this.store.usage.update().writes++
+  }
+
+  async alarm() {
+    const finish = this.store.usage.begin()
+    try {
+      const minute = Math.floor(Date.now() / 60000)
+      this.store.rows('DELETE FROM sources WHERE minute<?', minute)
+      const cleanup = this.store.rows('SELECT 1 FROM sources LIMIT 1').length
+      // Keep a wake-up scheduled even if the object restarts during a verifier call.
+      if (this.queue.jobs.size || cleanup) await this.wakeLater()
+      const next = await this.queue.recover()
+      if (Number.isFinite(next)) await this.wakeLater(cleanup ? Math.min(next, Date.now() + 60_000) : next)
+    } finally {
+      finish()
+      this.store.usage.save()
+    }
+  }
+
+  canAdmit(reservation, bytes) {
+    const reserved = [...this.queue.jobs.values()].map(job => job.reservation)
+    return this.store.usage.allow([...reserved, reservation], bytes)
+  }
+
+  async receive(request) {
+    let held = 0
+    try {
+      // Reserve only the buffer actually allocated for each ongoing upload.
+      const body = await readBody(request, { onGrow: capacity => {
+        if (this.uploadBytes + capacity - held > UPLOAD_MEMORY)
+          throw new RequestError('upload memory busy', 429)
+        this.uploadBytes += capacity - held
+        held = capacity
+      } })
+      const type = request.headers.get('content-type')
+      const ip = request.headers.get('cf-connecting-ip') ?? 'local'
+      const minute = Math.floor(Date.now() / 60000)
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(minute + '/' + ip))
+      const key = btoa(String.fromCharCode(...new Uint8Array(digest)))
+      // Serialize only parsing and durable admission. Neither network reads
+      // nor validation RPCs run under the object lock.
+      const job = await this.ctx.blockConcurrencyWhile(() => this.admit(type, body, key, minute))
+      if (job instanceof RequestError) throw job
+      return job
+    } finally {
+      this.uploadBytes -= held
+    }
+  }
+
+  async admit(type, body, key, minute) {
+    let items
+    try {
+      items = await parseBatch(body, type, Number(this.env.MAX_BATCH))
+    } catch (error) {
+      // Exceptions escaping blockConcurrencyWhile reset the entire object.
+      if (error instanceof RequestError) return error
+      throw error
+    }
+    const meta = this.store.describe(items, body.byteLength)
+    if (!this.canAdmit(meta.reservation, body.byteLength)) return null
+    const id = await this.ctx.storage.transaction(async () => {
+      if (!this.store.chargeSource(key, minute, items.length, Number(this.env.SOLUTIONS_PER_MINUTE)))
+        return null
+      await this.wakeLater()
+      return this.store.enqueue(type, body, meta)
+    })
+    return id === null ? null : this.queue.add(id, meta)
+  }
+
+  async upload(length, getRequest) {
+    const finish = this.store.usage.begin()
+    try {
+      const unavailable = { status: 429, data: { error: 'submission budget or source limit reached' } }
+      if (Number(this.env.SOLUTIONS_PER_MINUTE) === 0 || !this.canAdmit(reserve(1, 0, length), length))
+        return unavailable
+      const job = await this.receive(await getRequest())
+      if (!job) return unavailable
+      const result = this.queue.start(job)
+      this.ctx.waitUntil(result.catch(() => {}))
+      return { data: await result }
+    } catch (error) {
+      if (error instanceof RequestError) return { status: error.status, data: { error: error.message } }
+      throw error
+    } finally {
+      finish()
+      this.store.usage.flushReads()
+    }
+  }
+
+  async fetch(request) {
+    const finish = this.store.usage.begin()
+    try {
+      const { pathname, searchParams } = new URL(request.url)
+      const record = readRecord.exec(pathname)
+      if (record) {
+        const id = Number(record[1])
+        if (!Number.isSafeInteger(id)) return fail(404, 'unknown record')
+        const row = this.store.rows('SELECT original FROM records WHERE id=?', id)[0]
+        if (!row) return fail(404, 'unknown record')
+        return download(row.original, id + '.solution')
+      }
+      const [, puzzle, view] = readPuzzle.exec(pathname)
+      if (!puzzles.has(puzzle)) return fail(404, 'unknown puzzle')
+      if (view === 'frontier') return json(this.store.standings(puzzle))
+      const limit = Number(searchParams.get('limit') ?? 50)
+      const before = Number(searchParams.get('before') ?? Number.MAX_SAFE_INTEGER)
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100 ||
+          !Number.isSafeInteger(before) || before < 1) return fail(400, 'invalid pagination')
+      return json(this.store.history(puzzle, before, limit))
+    } catch (error) {
+      console.error('Leaderboard operation failed', error.name)
+      return fail(503, 'service unavailable, submission status unknown')
+    } finally {
+      finish()
+      this.store.usage.flushReads()
+    }
+  }
+}

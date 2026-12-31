@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict'
+import { mkdtempDisposableSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { puzzles } from '../src/catalog.js'
+
+// The Wrangler harness starts a fresh loopback server with non-persistent DOs.
+// Avoid the developer's running server, proxy and telemetry.
+using tmp = mkdtempDisposableSync(join(tmpdir(), 'om-llm-smoke-'))
+process.env.WRANGLER_LOG_PATH = join(tmp.path, 'wrangler.log')
+process.env.WRANGLER_SEND_METRICS = 'false'
+process.env.CLOUDFLARE_CF_FETCH_ENABLED = 'false'
+for (const key of ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY']) delete process.env[key]
+const { createTestHarness } = await import('wrangler')
+const server = createTestHarness({
+  workers: [{
+    configPath: new URL('../wrangler.jsonc', import.meta.url),
+  }],
+})
+
+const author = 'private-smoke-author'
+const fixture = name => readFileSync(new URL(`../test/fixtures/${name}.solution`, import.meta.url))
+function form(...files) {
+  const data = new FormData()
+  files.forEach((bytes, i) => {
+    const suffix = files.length === 1 ? '' : `[${i}]`
+    data.set('solution' + suffix, new Blob([bytes]), author + '.solution')
+    data.set('author' + suffix, author + i)
+    data.set('comment' + suffix, '公开评论' + i)
+  })
+  return data
+}
+
+try {
+  const { url } = await server.listen()
+  assert.equal(url.hostname, '127.0.0.1')
+  const request = (path, options) => fetch(new URL(path, url), {
+    redirect: 'error', signal: AbortSignal.timeout(15_000), ...options,
+  })
+  async function json(path, status = 200, options) {
+    const response = await request(path, options)
+    const body = await response.text()
+    assert.equal(response.status, status, path + ' ' + body.slice(0, 180))
+    assert.ok(!body.includes(author) && !body.includes('"author":'), 'private author exposed')
+    return JSON.parse(body)
+  }
+  const post = (body, status) => json('/submissions', status, { method: 'POST', body })
+  const postJson = (data, status) => json('/submissions', status, {
+    method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(data),
+  })
+  const entry = (file, i = 0) => ({ solution: file.toString('base64'), author: author + i, comment: '公开评论' + i })
+  const read = async id => (await json('/puzzles/' + id + '/frontier')).manifolds[0]
+  const root = await request('/', { redirect: 'manual' })
+  assert.equal(root.status, 302)
+  assert.equal(new URL(root.headers.get('location'), url).href, new URL('/docs', url).href)
+  async function asset(path, type) {
+    const response = await request(path)
+    assert.equal(response.status, 200, path)
+    assert.match(response.headers.get('content-type'), type)
+    return response.text()
+  }
+  const docs = await asset('/docs', /text\/html/)
+  assert.ok(docs.includes("url: '/openapi.json'") && docs.includes("showDeveloperTools: 'always'"))
+  assert.ok(docs.includes('hideTestRequestButton: false') && docs.includes('hideClientButton: false'))
+  assert.ok((await asset('/scalar.js', /javascript/)).includes('createApiReference'))
+  const guide = await asset('/llms.txt', /text\/plain/)
+  const reference = await asset('/llms-full.txt', /text\/plain/)
+  const spec = JSON.parse(await asset('/openapi.json', /application\/json/))
+  assert.ok(guide.includes('POST /submissions') && reference.startsWith(guide))
+  assert.ok(guide.includes('Prefer `multipart/form-data`') && guide.includes('application/json'))
+  for (const text of [guide, spec.paths['/submissions'].post.description]) {
+    assert.match(text, /verify.*locally/i)
+    assert.ok(text.includes('Pareto frontier') && text.includes('GET /puzzles/{id}/frontier'))
+  }
+  assert.ok(reference.includes(fixture('P007').toString('base64')))
+  for (const path of Object.keys(spec.paths)) assert.ok(reference.includes(path), path)
+  assert.ok(reference.includes('solution[0]') && reference.includes('ALREADY_PRESENT'))
+  const catalog = await json('/puzzles')
+  assert.equal(catalog.puzzles.length, 183)
+  assert.ok(guide.includes('GET /puzzles/{id}/file'))
+  for (const { id, file } of catalog.puzzles) {
+    assert.equal(file, `/puzzles/${id}/file`)
+    const response = await request(file)
+    assert.equal(response.status, 200, file)
+    assert.equal(response.headers.get('content-type'), 'application/octet-stream')
+    assert.equal(response.headers.get('content-disposition'), `attachment; filename="${id}.puzzle"`)
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), puzzles.get(id).bytes, id)
+  }
+  for (const id of ['P030', 'P999', 'w1611998067'])
+    assert.equal((await json(`/puzzles/${id}/file`, 404)).error, 'unknown puzzle')
+  assert.deepEqual((await read('P007')).records, [])
+  await json('/puzzles/P999/frontier', 404)
+  await json('/puzzles/P007/history?limit=0', 400)
+  await json('/records/1/file', 404)
+  assert.equal((await post('invalid', 415)).error, 'expected application/json or multipart/form-data')
+  await postJson([], 400)
+  await postJson(Array(201).fill({}), 413)
+
+  const old = fixture('P007-dominated')
+  const best = fixture('P007')
+  const renamed = Buffer.from(best)
+  renamed.write('XX', 10)
+  renamed.writeUInt32LE(1, 20) // forged cycle count
+  const bad = form(best)
+  bad.append('author', author)
+  await post(bad, 400)
+  await post(form(...Array(201).fill(best)), 413)
+
+  const [first] = (await postJson(entry(old))).results
+  assert.equal(first.status, 'SUCCESS')
+  assert.equal((await read('P007')).champions.TI, null)
+  await server.getWorker().evictDurableObject('BOARD', { name: 'official' })
+  const mixed = await postJson([entry(best), { solution: 'bad!', author },
+    entry(fixture('P204'), 2), entry(renamed), entry(fixture('P007-overlap')), entry(best.subarray(0, 11))])
+  assert.deepEqual(mixed.results.map(item => item.status),
+    ['SUCCESS', 'FAILURE', 'SUCCESS', 'ALREADY_PRESENT', 'FAILURE', 'FAILURE'])
+  const [winner, invalid, production, duplicate, overlap] = mixed.results
+  assert.equal(invalid.error, 'invalid base64 solution')
+  assert.equal(overlap.error, 'overlap')
+  assert.equal(duplicate.id, winner.id)
+  assert.equal((await post(form(old))).results[0].status, 'NOTHING_BEATEN')
+  assert.equal((await post(form(renamed))).results[0].id, winner.id)
+
+  const current = await read('P007')
+  assert.deepEqual(current.records.map(r => r.id), [winner.id])
+  assert.equal(current.records[0].comment, '公开评论0')
+  assert.equal(current.records[0].score.C, 143)
+  assert.equal(current.champions.TI, winner.id)
+  const prod = await read('P204')
+  assert.equal(prod.id, '@iV')
+  assert.equal(prod.champions.Sum, production.id)
+  assert.equal(Object.keys(prod.champions).length, 8)
+
+  const page = await json('/puzzles/P007/history?limit=1')
+  assert.equal(page.records[0].id, winner.id)
+  assert.equal(page.records[0].active, true)
+  const history = await json('/puzzles/P007/history?limit=1&before=' + page.nextBefore)
+  assert.equal(history.nextBefore, null)
+  assert.equal(history.records[0].id, first.id)
+  assert.equal(history.records[0].active, false)
+  for (const [record, bytes] of [[history.records[0], old], [page.records[0], best]]) {
+    assert.equal(record.file, '/records/' + record.id + '/file')
+    const file = await request(record.file)
+    assert.equal(file.status, 200)
+    assert.equal(file.headers.get('content-disposition'), `attachment; filename="${record.id}.solution"`)
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes)
+  }
+  // Only admitted solutions retain their private attribution.
+  const db = await server.getWorker().getDurableObjectStorage('BOARD', { name: 'official' })
+  assert.deepEqual(await db.exec('SELECT author FROM records ORDER BY id'), [
+    { author: author + 0 }, { author: author + 0 }, { author: author + 2 },
+  ])
+  assert.deepEqual(await db.exec('SELECT id FROM pending'), [])
+
+  // Fail after durable receipt. The next request after a restart must publish
+  // the original first, even when both are identical.
+  await db.exec(`CREATE TRIGGER stop_insert BEFORE INSERT ON records
+    BEGIN SELECT RAISE(ABORT, 'test rollback'); END`)
+  // A 64 KiB title per copy forces both multi-row storage and two checkpoints.
+  const p296 = fixture('P296')
+  const padded = Buffer.concat([p296.subarray(0, 9), Buffer.of(128, 128, 4),
+    Buffer.alloc(65536, 65), p296.subarray(10 + p296[9])])
+  const interrupted = Array(33).fill(entry(padded))
+  interrupted[0] = { ...interrupted[0], comment: 'before restart' }
+  await postJson(interrupted, 503)
+  assert.equal((await db.exec('SELECT id FROM pending')).length, 1)
+  assert.deepEqual(await db.exec('SELECT COUNT(*) AS n FROM pending_parts'), [{ n: 2 }])
+  // Out-of-order completions can leave an empty position before the last index.
+  const progress = JSON.parse((await db.exec('SELECT results FROM progress'))[0].results)
+  assert.equal(progress.filter(Boolean).length, 32)
+  assert.deepEqual((await read('P296')).records, [])
+  await db.exec('DROP TRIGGER stop_insert')
+  await server.getWorker().evictDurableObject('BOARD', { name: 'official' })
+  const same = (await post(form(fixture('P296')))).results[0]
+  assert.equal(same.status, 'ALREADY_PRESENT')
+  assert.deepEqual(await db.exec('SELECT * FROM pending_parts'), [])
+  const [usage] = await db.exec('SELECT * FROM usage')
+  assert.ok(usage.requests > 10 && usage.reads > 10 && usage.writes > 10)
+  const file = await request('/records/' + same.id + '/file')
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), padded)
+  // Simulate an exhausted write budget and ensure no receipt or source debit.
+  await db.exec('UPDATE usage SET writes=90000')
+  await server.getWorker().evictDurableObject('BOARD', { name: 'official' })
+  const before = await db.exec('SELECT sum(count) AS n FROM sources')
+  await post(form(best), 429)
+  assert.deepEqual(await db.exec('SELECT sum(count) AS n FROM sources'), before)
+  assert.deepEqual(await db.exec('SELECT * FROM progress'), [])
+  const after = (await json('/puzzles/P296/history')).records
+  assert.deepEqual(after.map(r => [r.id, r.comment]), [[same.id, 'before restart']])
+  assert.deepEqual(await db.exec('SELECT id FROM pending'), [])
+  console.log('Local Worker smoke test passed (JSON, multipart, rollback, restart, Wasm, history, downloads, quotas).')
+} catch (error) {
+  server.debug()
+  throw error
+} finally {
+  await server.close()
+}

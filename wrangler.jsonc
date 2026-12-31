@@ -1,0 +1,25 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "ollb",
+  "workers_dev": true,
+  "main": "src/worker.js",
+  "build": { "command": "npm run docs", "watch_dir": ["docs", "scripts/docs.js"] },
+  "assets": { "directory": "./public" },
+  "compatibility_date": "2026-07-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "BOARD", "class_name": "Leaderboard" },
+      { "name": "VERIFIER", "class_name": "Verifier" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Leaderboard", "Verifier"] }
+  ],
+  "ratelimits": [
+    { "name": "SUBMIT_LIMIT", "namespace_id": "197633", "simple": { "limit": 12, "period": 60 } }
+  ],
+  "vars": {
+    "MAX_BATCH": "200",
+    "SOLUTIONS_PER_MINUTE": "400"
+  }
+}

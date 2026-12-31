@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { puzzles } from '../src/catalog.js'
+import { manifoldsFor } from '../src/rules.js'
+import { parseBatch } from '../src/submission.js'
+import spec from '../docs/openapi.json' with { type: 'json' }
+
+test('the English reference covers the public API with resolvable local references', () => {
+  assert.equal(spec.openapi, '3.1.0')
+  const operations = Object.entries(spec.paths).flatMap(([path, methods]) =>
+    Object.keys(methods).map(method => method.toUpperCase() + ' ' + path))
+  assert.deepEqual(operations.sort(), [
+    'GET /puzzles', 'GET /puzzles/{id}/file', 'GET /puzzles/{id}/frontier', 'GET /puzzles/{id}/history',
+    'GET /records/{id}/file', 'POST /submissions',
+  ])
+  const json = JSON.stringify(spec)
+  for (const [, ref] of json.matchAll(/"\$ref":"([^"]+)"/g)) {
+    assert.ok(ref.startsWith('#/components/'), ref)
+    assert.ok(ref.slice(2).split('/').reduce((node, key) => node?.[key], spec), ref)
+  }
+  for (const file of ['docs/docs.html', 'docs/llms.txt', 'docs/openapi.json'])
+    assert.doesNotMatch(readFileSync(new URL('../' + file, import.meta.url), 'utf8'), /\p{Script=Han}/u)
+})
+
+test('the English README links to 简体中文 and the Chinese README links back', () => {
+  const english = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
+  const chinese = readFileSync(new URL('../README.zh.md', import.meta.url), 'utf8')
+  const link = '[简体中文](README.zh.md)'
+  assert.ok(english.includes(link))
+  assert.doesNotMatch(english.replace(link, ''), /\p{Script=Han}/u)
+  assert.ok(chinese.includes('[English](README.md)'))
+})
+
+test('submission examples default to JSON and contain complete fixture files', () => {
+  const { content } = spec.paths['/submissions'].post.requestBody
+  assert.deepEqual(Object.keys(content), ['application/json', 'multipart/form-data'])
+  const [single, batch] = content['application/json'].schema.oneOf
+  const fixture = id => readFileSync(new URL(`./fixtures/${id}.solution`, import.meta.url), 'base64')
+  assert.equal(single.$ref, '#/components/schemas/Submission')
+  assert.equal(spec.components.schemas.Submission.example.solution, fixture('P007'))
+  assert.deepEqual(batch.example.map(entry => entry.solution), [fixture('P007'), fixture('P204')])
+})
+
+test('interactive samples require the user to supply an author for each entry', async () => {
+  const { content } = spec.paths['/submissions'].post.requestBody
+  const { Submission, Author } = spec.components.schemas
+  const batch = content['application/json'].schema.oneOf[1].example
+  for (const sample of [Submission.example, batch]) {
+    const items = await parseBatch(Buffer.from(JSON.stringify(sample)), 'application/json')
+    assert.ok(items.every(item => item.error === 'invalid author'))
+  }
+  const file = new Blob([Buffer.from(Submission.example.solution, 'base64')])
+  for (const { properties } of content['multipart/form-data'].schema.oneOf) {
+    const form = new FormData()
+    for (const [key, field] of Object.entries(properties)) {
+      if (key.startsWith('solution')) form.set(key, file)
+      if (key.startsWith('author')) {
+        assert.equal(field.$ref, '#/components/schemas/Author')
+        form.set(key, Author.examples[0])
+      }
+    }
+    const request = new Response(form)
+    const items = await parseBatch(await request.arrayBuffer(), request.headers.get('content-type'))
+    assert.ok(items.every(item => item.error === 'invalid author'))
+  }
+})
+
+test('published puzzle and scoring examples match the bundled rules', () => {
+  const example = spec.paths['/puzzles'].get.responses[200].content['application/json'].example
+  for (const puzzle of example.puzzles) {
+    const { id, name, type, collection } = puzzles.get(puzzle.id)
+    assert.deepEqual(puzzle, {
+      id, name, type, collection, manifolds: manifoldsFor(type).map(m => m.id), file: `/puzzles/${id}/file`,
+    })
+  }
+  for (const manifold of example.manifolds)
+    assert.deepEqual(manifold, manifoldsFor(manifold.types[0]).find(m => m.id === manifold.id))
+})

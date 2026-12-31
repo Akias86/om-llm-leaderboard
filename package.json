@@ -1,0 +1,23 @@
+{
+  "name": "om-llm-leaderboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.4.0"
+  },
+  "scripts": {
+    "docs": "node scripts/docs.js",
+    "dev": "wrangler dev --local",
+    "test": "node --test --test-isolation=none test/*.test.js",
+    "stress": "node test/limits/collision.js",
+    "check": "wrangler deploy --dry-run",
+    "smoke": "node scripts/smoke.js",
+    "smoke:batch": "node scripts/batch-smoke.js"
+  },
+  "devDependencies": {
+    "@scalar/api-reference": "1.89.0",
+    "@scalar/openapi-to-markdown": "1.9.0",
+    "wrangler": "4.124.0"
+  }
+}
