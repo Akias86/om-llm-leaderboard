@@ -20,7 +20,7 @@ async function beacon(round) {
   for (const path of ['latest', round]) {
     try {
       const response = await fetch('https://drand.cloudflare.com/public/' + path, {
-        signal: AbortSignal.timeout(5000), redirect: 'error',
+        signal: AbortSignal.timeout(5000), redirect: 'manual',
       })
       if (!response.ok) {
         await response.body?.cancel()

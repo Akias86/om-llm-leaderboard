@@ -13,10 +13,9 @@ process.env.WRANGLER_SEND_METRICS = 'false'
 process.env.CLOUDFLARE_CF_FETCH_ENABLED = 'false'
 for (const key of ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY']) delete process.env[key]
 const { createTestHarness } = await import('wrangler')
+const config = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url)))
 const server = createTestHarness({
-  workers: [{
-    configPath: new URL('../wrangler.jsonc', import.meta.url),
-  }],
+  workers: [{ config: { ...config, main: 'test/weekly-worker.js' } }],
 })
 
 const author = 'private-smoke-author'
@@ -203,17 +202,17 @@ try {
   ])
   assert.deepEqual(await db.exec('SELECT id FROM pending'), [])
 
-  // Use a saved draw so the local Worker never contacts a public randomness relay.
+  // Start without a saved draw to exercise the scheduled fetch in workerd.
   const weekly = '/challenges/weekly'
   const { randomness } = spec.paths[weekly].get.responses[200].content['application/json'].example
   const start = weekStart(Date.now())
-  await db.exec('INSERT INTO weekly VALUES (?, ?, ?, ?, ?)', start, 'P007', 'CGAI', roundAt(start), randomness)
   await json(weekly + '?week=previous', 404)
   await json(weekly, 405, { method: 'POST' })
   for (const query of ['week=', 'week=2', 'week=previous&week=current', 'showAuthor=1', 'showAuthor=false&showAuthor=true',
     'author=solver', 'startsAt=1']) await json(weekly + '?' + query, 400)
   const scheduled = await server.getWorker().scheduled({ scheduledTime: new Date(start), cron: '0 16 * * SUN' })
   assert.equal(scheduled.outcome, 'ok')
+  assert.deepEqual(await db.exec('SELECT startsAt FROM weekly'), [{ startsAt: start }])
   const challenge = await json(weekly)
   assert.deepEqual(challenge, {
     puzzleId: 'P007', order: 'CGAI', startsAt: start, endsAt: start + WEEK, round: roundAt(start), randomness,
