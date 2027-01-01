@@ -189,14 +189,21 @@
         }
       }
     },
-    "/puzzles/{id}/history": {
+    "/records/history": {
       "get": {
-        "operationId": "getPuzzleHistory",
+        "operationId": "getHistory",
         "tags": ["Records"],
-        "summary": "Browse a puzzle's history",
-        "description": "Results include current and former frontier records, newest record ID first. A solution that lost within its own batch never entered the leaderboard and has no history entry.\n\nOmit `before` on the first request. For each subsequent page, pass the previous response's `nextBefore` unchanged. Stop when it is `null`.",
+        "summary": "Browse all published records or filter by puzzle",
+        "description": "Results include current and former frontier records across all puzzles in descending record ID order. Set `puzzle_id` to filter by puzzle. A solution that lost within its own batch never entered the leaderboard and has no history entry.\n\nOmit `before` on the first request. For each subsequent page, keep the same puzzle filter and pass the previous response's `nextBefore` as `before`. Stop when it is `null`.",
         "parameters": [
-          { "$ref": "#/components/parameters/PuzzleId" },
+          {
+            "name": "puzzle_id",
+            "in": "query",
+            "required": false,
+            "description": "Case-sensitive puzzle ID, including any suffix such as the b in P030b. Omit for all puzzles.",
+            "schema": { "type": "string", "pattern": "^P[0-9]{3}b?$" },
+            "example": "P007"
+          },
           {
             "name": "limit",
             "in": "query",
@@ -218,9 +225,9 @@
                 "schema": { "$ref": "#/components/schemas/History" },
                 "examples": {
                   "firstPage": {
-                    "summary": "First page · limit=1",
+                    "summary": "First page across all puzzles · limit=1",
                     "value": {
-                      "puzzle": "P007",
+                      "puzzle": null,
                       "records": [
                         {
                           "id": 2,
@@ -236,9 +243,9 @@
                     }
                   },
                   "lastPage": {
-                    "summary": "Last page · limit=1&before=2",
+                    "summary": "Last page across all puzzles · limit=1&before=2",
                     "value": {
-                      "puzzle": "P007",
+                      "puzzle": null,
                       "records": [
                         {
                           "id": 1,
@@ -258,7 +265,7 @@
             }
           },
           "400": {
-            "description": "The page size or cursor is outside its accepted integer range.",
+            "description": "A query parameter is unknown or repeated, or a pagination value is invalid.",
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/Error" },
@@ -760,7 +767,7 @@
         "type": "object",
         "required": ["puzzle", "records", "nextBefore"],
         "properties": {
-          "puzzle": { "type": "string", "examples": ["P007"] },
+          "puzzle": { "type": ["string", "null"], "description": "The requested puzzle ID or null for all puzzles.", "examples": ["P007", null] },
           "records": { "type": "array", "maxItems": 100, "items": { "$ref": "#/components/schemas/Record" } },
           "nextBefore": {
             "type": ["integer", "null"],

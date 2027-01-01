@@ -50,7 +50,7 @@ export default {
         if (!puzzle) return fail(404, 'unknown puzzle')
         return download(puzzle.bytes, puzzle.id + '.puzzle')
       }
-      if (url.pathname !== '/champions' && !readPuzzle.test(url.pathname) &&
+      if (url.pathname !== '/champions' && url.pathname !== '/records/history' && !readPuzzle.test(url.pathname) &&
           !readRecord.test(url.pathname) && !readChanges.test(url.pathname))
         return fail(404, 'not found')
     } else if (request.method === 'POST' && url.pathname === '/submissions') {
@@ -216,13 +216,21 @@ export class Leaderboard extends DurableObject {
         if (!row) return fail(404, 'unknown record')
         return download(row.original, id + '.solution')
       }
-      const [, puzzle, view] = readPuzzle.exec(pathname)
-      if (!puzzles.has(puzzle)) return fail(404, 'unknown puzzle')
-      if (view === 'frontier') return json(this.store.standings(puzzle))
+      const match = readPuzzle.exec(pathname)
+      if (!match && pathname !== '/records/history') return fail(404, 'not found')
+      if (match?.[2] === 'frontier')
+        return puzzles.has(match[1]) ? json(this.store.standings(match[1])) : fail(404, 'unknown puzzle')
+      // The old /puzzles/{id}/history path already supplies the puzzle.
+      for (const [key, value] of searchParams) {
+        if (searchParams.getAll(key).length !== 1) return fail(400, 'invalid pagination')
+        if (key === 'puzzle_id' && !match) continue
+        if ((key !== 'limit' && key !== 'before') || !/^[1-9]\d*$/.test(value)) return fail(400, 'invalid pagination')
+      }
+      const puzzle = match?.[1] ?? searchParams.get('puzzle_id')
+      if (puzzle !== null && !puzzles.has(puzzle)) return fail(404, 'unknown puzzle')
       const limit = Number(searchParams.get('limit') ?? 50)
       const before = searchParams.has('before') ? Number(searchParams.get('before')) : null
-      if (!Number.isInteger(limit) || limit < 1 || limit > 100 ||
-          (before !== null && (!Number.isSafeInteger(before) || before < 1))) return fail(400, 'invalid pagination')
+      if (limit > 100 || (before !== null && !Number.isSafeInteger(before))) return fail(400, 'invalid pagination')
       return json(this.store.history(puzzle, before, limit))
     } catch (error) {
       console.error('Leaderboard operation failed', error.name)

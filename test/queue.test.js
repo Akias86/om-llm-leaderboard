@@ -122,6 +122,25 @@ test('a slow cross-puzzle batch blocks later improvements only on shared puzzles
   assert.ok(!('author' in older.records[0]))
 })
 
+test('unfiltered history pages across puzzles, including retired but never rejected submissions', async t => {
+  const store = ledger(t)
+  const queue = new Queue(store, simulate)
+  const publish = async (...files) => queue.start(await receive(queue, ...files))
+  await publish('P007-dominated')
+  const mixed = await publish('P007', 'P204', 'P007-overlap')
+  assert.deepEqual(statuses(mixed), ['SUCCESS', 'SUCCESS', 'FAILURE'])
+  const page = store.history(null, null, 2)
+  assert.equal(page.puzzle, null)
+  assert.deepEqual(page.records.map(r => [r.puzzleId, r.id, r.active]), [['P204', 3, true], ['P007', 2, true]])
+  assert.equal(page.nextBefore, 2)
+  await publish('P296')
+  const older = store.history(null, page.nextBefore, 2)
+  assert.equal(older.nextBefore, null)
+  assert.deepEqual(older.records.map(r => [r.puzzleId, r.id, r.active]), [['P007', 1, false]])
+  assert.deepEqual(Object.keys(older.records[0]).sort(), ['active', 'comment', 'enteredAt', 'file', 'id', 'puzzleId', 'score'])
+  assert.deepEqual(store.history('P007', null, 2).records, [page.records[1], older.records[0]])
+})
+
 test('simulation failure preserves both pending requests and restart honors original order', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1000 })
   const store = ledger(t)

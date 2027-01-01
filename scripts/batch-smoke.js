@@ -88,7 +88,7 @@ async function run(vars, test, delayed = false) {
       return json(await request(endpoint, { method: 'POST', body, headers, duplex: 'half' }))
     }
     const history = async () => {
-      const result = await json(await request('/puzzles/P007/history'))
+      const result = await json(await request('/records/history?puzzle_id=P007'))
       assert.equal(result.status, 200)
       return result.records
     }

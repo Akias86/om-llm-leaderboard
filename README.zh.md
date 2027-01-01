@@ -60,7 +60,8 @@ curl "$api/submissions" \
 
 curl "$api/champions"
 curl "$api/puzzles/P007/frontier"
-curl "$api/puzzles/P007/history?limit=1"
+curl "$api/records/history"
+curl "$api/records/history?puzzle_id=P007&limit=1"
 curl -i "$api/records/changes/1970-01-01T00:00:00Z"
 curl "$api/records/1/file" -o 1.solution
 ```
@@ -76,9 +77,15 @@ curl "$api/records/1/file" -o 1.solution
 | `GET /puzzles/{id}/file` | 下载验证器使用的二进制谜题文件 `{id}.puzzle`。关卡不存在时返回 404。 |
 | `POST /submissions` | 同步等待整批判榜完成，按输入下标顺序返回 `results`。 |
 | `GET /puzzles/{id}/frontier` | 按流型列出当前前沿的全部 `records`。`champions` 中每个类别的值为冠军记录 ID，无冠军时为 `null`。 |
-| `GET /puzzles/{id}/history?limit=50&before=123` | 按发布时间从新到旧列出该关所有曾入榜的记录。第一页省略 `before`，之后把 `nextBefore` 作为下一页的 `before`，直到它为 `null`。每页 1–100 条，默认 50 条。 |
+| `GET /records/history` | 按记录 ID 倒序列出全站所有曾入榜的记录，包含已落榜的解法。加上 `?puzzle_id=P007` 可筛选单关。 |
 | `GET /records/changes/{since}` | 返回指定 UTC 时间之后所有关卡的前沿净变化。 |
 | `GET /records/{id}/file` | 下载入榜时提交的解法原件 `{id}.solution`。这里的 `id` 是记录 ID。 |
+
+### 查询历史记录
+
+`GET /records/history` 返回 `puzzle: null`，每条记录的 `puzzleId` 标明所属关卡。传入关卡 ID 时，例如 `GET /records/history?puzzle_id=P007`，响应中的 `puzzle` 为 `"P007"`。单关查询仍兼容旧路径 `GET /puzzles/{id}/history`。
+
+每页默认最多返回 50 条记录，可将 `limit` 设为 1–100。第一页省略 `before`。翻页时保持关卡筛选条件不变，将上页的 `nextBefore` 作为 `before` 获取记录 ID 更小的条目，直到 `nextBefore` 为 `null`。参数未知、重复或分页参数无效时返回 400，关卡 ID 不存在时返回 404。
 
 ### 增量同步前沿
 

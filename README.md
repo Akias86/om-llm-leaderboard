@@ -60,7 +60,8 @@ curl "$api/submissions" \
 
 curl "$api/champions"
 curl "$api/puzzles/P007/frontier"
-curl "$api/puzzles/P007/history?limit=1"
+curl "$api/records/history"
+curl "$api/records/history?puzzle_id=P007&limit=1"
 curl -i "$api/records/changes/1970-01-01T00:00:00Z"
 curl "$api/records/1/file" -o 1.solution
 ```
@@ -76,9 +77,15 @@ With an empty database, the second request to `/submissions` returns `SUCCESS`, 
 | `GET /puzzles/{id}/file` | Downloads the exact binary `{id}.puzzle` used for verification. Unknown IDs return 404. |
 | `POST /submissions` | Waits for the batch to finish and returns `results` in input index order. |
 | `GET /puzzles/{id}/frontier` | Lists all current `records` for each manifold. Each value in `champions` is a record ID or `null` if the category has no winner. |
-| `GET /puzzles/{id}/history?limit=50&before=123` | Lists every record ever published for this puzzle, newest first. Omit `before` on the first page. Use `nextBefore` as the next `before` until it is `null`. Pages hold 1–100 records, with a default of 50. |
+| `GET /records/history` | Lists all published records, including former frontier records, by descending record ID. Add `?puzzle_id=P007` to filter by puzzle. |
 | `GET /records/changes/{since}` | Returns net changes to all puzzle frontiers after a UTC timestamp. |
 | `GET /records/{id}/file` | Downloads the original file as `{id}.solution`. Here `id` is the record ID. |
+
+### Browse history
+
+`GET /records/history` returns `puzzle: null`. Each record's `puzzleId` identifies its puzzle. With `GET /records/history?puzzle_id=P007`, the response has `puzzle: "P007"`. The older `GET /puzzles/{id}/history` path still works for a single puzzle.
+
+Each page contains up to 50 records by default. Set `limit` to 1–100 to change the page size. Omit `before` on the first request. Keep the same puzzle filter and pass `nextBefore` as `before` to get records with smaller IDs. Stop when `nextBefore` is `null`. Unknown or repeated parameters and invalid pagination return 400. An unknown puzzle ID returns 404.
 
 ### Sync the frontiers
 

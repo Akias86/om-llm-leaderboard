@@ -12,8 +12,8 @@ test('the English reference covers the public API with resolvable local referenc
     Object.keys(methods).map(method => method.toUpperCase() + ' ' + path))
   assert.deepEqual(operations.sort(), [
     'GET /champions',
-    'GET /puzzles', 'GET /puzzles/{id}/file', 'GET /puzzles/{id}/frontier', 'GET /puzzles/{id}/history',
-    'GET /records/changes/{since}', 'GET /records/{id}/file', 'POST /submissions',
+    'GET /puzzles', 'GET /puzzles/{id}/file', 'GET /puzzles/{id}/frontier',
+    'GET /records/changes/{since}', 'GET /records/history', 'GET /records/{id}/file', 'POST /submissions',
   ])
   const json = JSON.stringify(spec)
   for (const [, ref] of json.matchAll(/"\$ref":"([^"]+)"/g)) {
@@ -24,11 +24,24 @@ test('the English reference covers the public API with resolvable local referenc
     assert.doesNotMatch(readFileSync(new URL('../' + file, import.meta.url), 'utf8'), /\p{Script=Han}/u)
 })
 
+test('history accepts an optional puzzle filter and returns a nullable puzzle ID', () => {
+  const { parameters, responses } = spec.paths['/records/history'].get
+  const puzzleId = parameters.find(p => p.name === 'puzzle_id')
+  assert.equal(puzzleId.in, 'query')
+  assert.equal(puzzleId.required, false)
+  assert.equal(puzzleId.schema.default, undefined)
+  assert.deepEqual(spec.components.schemas.History.properties.puzzle.type, ['string', 'null'])
+  const { firstPage, lastPage } = responses[200].content['application/json'].examples
+  assert.equal(firstPage.value.puzzle, null)
+  assert.equal(firstPage.value.nextBefore, firstPage.value.records.at(-1).id)
+  assert.equal(lastPage.value.nextBefore, null)
+})
+
 test('the sync example matches the history records and cursor interval', () => {
   const { parameters, responses } = spec.paths['/records/changes/{since}'].get
   const { headers, content } = responses[200]
   const changes = content['application/json'].example
-  const { firstPage, lastPage } = spec.paths['/puzzles/{id}/history'].get.responses[200].content['application/json'].examples
+  const { firstPage, lastPage } = spec.paths['/records/history'].get.responses[200].content['application/json'].examples
   const [added] = firstPage.value.records
   const [removed] = lastPage.value.records
   assert.deepEqual(changes.find(c => c.type === 'ADD').record, added)
