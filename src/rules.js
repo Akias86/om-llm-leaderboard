@@ -87,3 +87,12 @@ export function champions({ categories }, records) {
     return [rule.id, best?.id ?? null]
   }))
 }
+
+export function weeklyRankings(type, order, records) {
+  const [manifold] = manifoldsFor(type)
+  const category = order.startsWith('T') ? trackless(order.slice(1)) : order
+  const [rule] = defineManifold({ ...manifold, categories: [category] }).categories
+  return records.filter(row => !rule.trackless || row.score.T)
+    .sort((a, b) => compare(rule, a.score, b.score))
+    .map((row, i) => ({ rank: i + 1, ...row }))
+}

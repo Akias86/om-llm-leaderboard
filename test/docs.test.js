@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { puzzles } from '../src/catalog.js'
 import { manifoldsFor } from '../src/rules.js'
+import { draw, roundAt, weekStart } from '../src/weekly.js'
 import { parseBatch } from '../src/submission.js'
 import spec from '../docs/openapi.json' with { type: 'json' }
 
@@ -11,7 +12,7 @@ test('the English reference covers the public API with resolvable local referenc
   const operations = Object.entries(spec.paths).flatMap(([path, methods]) =>
     Object.keys(methods).map(method => method.toUpperCase() + ' ' + path))
   assert.deepEqual(operations.sort(), [
-    'GET /champions',
+    'GET /challenges/weekly', 'GET /champions',
     'GET /puzzles', 'GET /puzzles/{id}/file', 'GET /puzzles/{id}/frontier',
     'GET /records/changes/{since}', 'GET /records/history', 'GET /records/{id}/file', 'POST /submissions',
   ])
@@ -22,6 +23,27 @@ test('the English reference covers the public API with resolvable local referenc
   }
   for (const file of ['docs/docs.html', 'docs/llms.txt', 'docs/openapi.json'])
     assert.doesNotMatch(readFileSync(new URL('../' + file, import.meta.url), 'utf8'), /\p{Script=Han}/u)
+})
+
+test('weekly rankings include retired solutions and make author display optional', async () => {
+  const { parameters, responses } = spec.paths['/challenges/weekly'].get
+  assert.deepEqual(parameters.map(p => [p.name, p.schema.default]), [['week', 'current'], ['showAuthor', false]])
+  const { rankings } = spec.components.schemas.WeeklyChallenge.properties
+  assert.ok(!rankings.items.required.includes('author'))
+  assert.ok(!('author' in spec.components.schemas.Record.properties))
+  const week = responses[200].content['application/json'].example
+  assert.equal(weekStart(week.startsAt), week.startsAt)
+  assert.equal(roundAt(week.startsAt), week.round)
+  assert.deepEqual(await draw(week.randomness, []), { puzzleId: week.puzzleId, order: week.order })
+  const { firstPage, lastPage } = spec.paths['/records/history'].get.responses[200].content['application/json'].examples
+  const records = [firstPage.value.records[0], lastPage.value.records[0]]
+  assert.equal(week.endsAt - week.startsAt, 7 * 86400000)
+  for (const [index, record] of records.entries()) {
+    assert.equal(week.puzzleId, record.puzzleId)
+    assert.ok(week.startsAt <= record.enteredAt && record.enteredAt < week.endsAt)
+    const { rank, id, score } = week.rankings[index]
+    assert.deepEqual([rank, id, score], [index + 1, record.id, record.score])
+  }
 })
 
 test('history accepts an optional puzzle filter and returns a nullable puzzle ID', () => {

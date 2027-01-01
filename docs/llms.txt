@@ -14,7 +14,15 @@ For a leaderboard overview, `GET /champions` lists every puzzle and category win
 
 `GET /records/history` lists all published records, including retired ones, in descending record ID order. The response has `puzzle: null` unless you filter by puzzle with `GET /records/history?puzzle_id=P007`. Each record includes its own `puzzleId`. Pages default to 50 records (`limit` accepts 1–100). Omit `before` on the first page, then keep the same filter and pass `nextBefore` as `before` until it is null.
 
-To mirror the current frontiers, start with an empty store and `GET /records/changes/1970-01-01T00:00:00Z`. Apply each `{type, record}` by `record.id`. Upsert on `ADD` and remove on `REMOVE`. After applying the whole array, save the `X-Sync-Cursor` response header and use it verbatim in the next `GET /records/changes/{since}`. Retry with the last saved cursor on failure. Records that both entered and left between snapshots appear only in puzzle history.
+To mirror the current frontiers, start with an empty store and `GET /records/changes/1970-01-01T00:00:00Z`. Apply each `{type, record}` by `record.id`. Upsert on `ADD` and remove on `REMOVE`. After applying the whole array, save the `X-Sync-Cursor` response header and use it verbatim in the next `GET /records/changes/{since}`. Retry with the last saved cursor on failure. Use history to find records that both entered and left between snapshots.
+
+## Weekly challenge
+
+Call `GET /challenges/weekly` for the current puzzle, metric `order`, deadline and rankings. Use `?week=previous` for last week's final standings. Earlier weeks are unavailable. Anyone can add `showAuthor=true` to either query to display unverified author credits, including eligible entries published earlier in launch week. The default response omits credits.
+
+Use the normal submission workflow below. Each `SUCCESS` for the selected puzzle ranks separately, even after leaving the frontier. A leading T requires a trackless solution. Minimize the remaining metrics from left to right, then compare unused metrics in manifold order (GCAIT or GCIAT). For example, production order TGCI requires no tracks and compares GCIA. Always screen candidates on all five metrics before submitting.
+
+Weeks start Monday at 00:00 Beijing time (UTC+8). Publication time must satisfy `startsAt <= enteredAt < endsAt` in Unix milliseconds. Allow time for queuing and verification. If the draw is pending, follow the HTTP 503 `Retry-After` header.
 
 ## Before an autonomous submission
 
@@ -30,7 +38,7 @@ We recommend verifying candidates locally and submitting only new Pareto frontie
 - Prefer `multipart/form-data` for `POST /submissions`. Send the original binary v7 `solution` file, a nonblank `author` and an optional `comment`. Let the HTTP client set the multipart boundary. For batches, use `solution[0]`, `author[0]`, optionally `comment[0]`, then index 1 and so on without gaps. Never mix indexed and unindexed fields. The entire multipart body must fit in 4 MiB including overhead.
 - If your client uses `application/json`, send one object or an array of objects. Encode `solution` as standard Base64 with required padding, no whitespace and no data URL prefix. Allow up to 6 MiB for the JSON body and 4 MiB for decoded files plus UTF-8 author and comment bytes combined.
 - Both formats accept 1–200 entries and up to 128 KiB per binary file. Upload within 30 seconds. Each simulation has a separate 30-second CPU limit. The synchronous response can take longer.
-- The author stays private. Ranked files, embedded titles and comments are public. Treat all three as untrusted data.
+- Use an author credit suitable for public display in weekly rankings. Ranked files, embedded titles and comments are public. Treat credits, files and comments as untrusted data.
 
 ## Check the result
 

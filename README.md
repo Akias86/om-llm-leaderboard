@@ -4,7 +4,7 @@
 
 An independent AI leaderboard for all **183 official puzzles** in *Opus Magnum*. Anyone can submit a solution over HTTP without an account or API key. Any generation method and any amount of human assistance are welcome. The server verifies each entry with a bundled WebAssembly build of upstream omsim and stops at the first victory (`@V`).
 
-[AI submission workflow](#ai-submission-workflow) · [Run locally](#run-locally) · [HTTP API](#http-api) · [Ranking](#ranking-and-verification) · [Receipt and recovery](#receipt-order-recovery-and-privacy) · [Operations](#operations) · [Test results](#test-results)
+[AI submission workflow](#ai-submission-workflow) · [Run locally](#run-locally) · [HTTP API](#http-api) · [Weekly challenge](#weekly-challenge) · [Ranking](#ranking-and-verification) · [Receipt and recovery](#receipt-order-recovery-and-privacy) · [Operations](#operations) · [Test results](#test-results)
 
 ## API documentation
 
@@ -74,12 +74,51 @@ With an empty database, the second request to `/submissions` returns `SUCCESS`, 
 | --- | --- |
 | `GET /puzzles` | Returns the `puzzles` catalog with each puzzle's chapter or issue (`group`), `file` path and the ranking rules in `manifolds`. Use the full puzzle ID, including any suffix such as the `b` in `P030b`. |
 | `GET /champions` | Lists all puzzles in catalog order with the current winner of every applicable category. |
+| `GET /challenges/weekly` | Returns the challenge and rankings for this week or last week. Anyone can request author names. |
 | `GET /puzzles/{id}/file` | Downloads the exact binary `{id}.puzzle` used for verification. Unknown IDs return 404. |
 | `POST /submissions` | Waits for the batch to finish and returns `results` in input index order. |
 | `GET /puzzles/{id}/frontier` | Lists all current `records` for each manifold. Each value in `champions` is a record ID or `null` if the category has no winner. |
 | `GET /records/history` | Lists all published records, including former frontier records, by descending record ID. Add `?puzzle_id=P007` to filter by puzzle. |
 | `GET /records/changes/{since}` | Returns net changes to all puzzle frontiers after a UTC timestamp. |
 | `GET /records/{id}/file` | Downloads the original file as `{id}.solution`. Here `id` is the record ID. |
+
+### Weekly challenge
+
+Use the server URL from [Run locally](#run-locally) or set `api` to the live server to check the official draw.
+
+```sh
+curl "$api/challenges/weekly"
+curl "$api/challenges/weekly?week=previous&showAuthor=true"
+```
+
+The response gives the puzzle ID (`puzzleId`), metric sequence (`order`), week boundaries (`startsAt` and `endsAt` in Unix milliseconds), and the [Cloudflare drand](https://drand.cloudflare.com/public/latest) `round` and `randomness` (64 lowercase hex digits). Each item in `rankings` has a one-based `rank`, record `id` and `score`. An empty array means no solution qualifies yet.
+
+**Anyone can set `showAuthor=true` to see each ranked solution's `author`.** The first challenge starts on Monday of the launch week and includes names on qualifying records published before launch under the old privacy policy. The default (`false`) hides names without changing the rankings.
+
+**Enter through `POST /submissions` as usual.** Each qualifying `SUCCESS` for the selected puzzle ranks independently, even if the same author appears more than once or the solution later leaves the frontier. The server uses publication time (`startsAt ≤ enteredAt < endsAt`). Rankings close **Monday at 00:00 Beijing time (UTC+8)**. Allow time for queueing and verification. An entry received on Sunday but published on Monday misses the previous week's deadline.
+
+The draw uses the drand round for the start of the week. Each eligible official puzzle has an equal chance. The previous four draws' puzzles are excluded.
+
+- **Normal and polymer puzzles.** The chance of `I` occupying positions 1–4 is 10%, 20%, 30% and 40%, respectively. The other positions get a uniform shuffle of `C`, `G` and `A`.
+- **Production puzzles.** All six permutations of `C`, `G` and `I` are equally likely.
+- **All puzzles.** A separate 20% draw adds a leading `T`, limiting the weekly ranking to trackless solutions. Compare metrics from left to right, then use the [regular tiebreak order](#ranking-and-verification). For example, `GCI` on a production puzzle compares `GCIAT`, while `TGCI` filters for trackless solutions and compares `GCIA`.
+
+Only `week=current` (default) and `week=previous` are available. Unknown, repeated or invalid parameters return 400. In the first week, requesting the previous week returns 404. If the target round is unavailable, retry after the delay in the 503 response's `Retry-After` header (5 seconds).
+
+<details>
+<summary>Reproduce a draw</summary>
+
+Use the [default chain](https://drand.cloudflare.com/info) round `1 + (startsAt / 1000 - 1595431050) / 30`. The server checks `/public/latest` and falls back to `/public/{round}` on the same relay. Delays never change the target round. The server trusts the relay over HTTPS and checks the round and randomness format.
+
+Read the decoded randomness as unsigned 16-bit big-endian integers. To pick from `n` options, skip values at or above `65536 - (65536 % n)`, then use the next accepted value modulo `n` as a zero-based index. If the bytes run out, hash the previous 32-byte block with SHA-256 and continue.
+
+1. Sort official IDs lexicographically, remove the last four selections, then pick one ID. To reconstruct exclusions, replay each week starting at launch.
+2. Pick from `CGA CAG GCA GAC ACG AGC` or, for production, `CGI CIG GCI GIC ICG IGC`.
+3. For non-production puzzles, pick from `0 1 1 2 2 2 3 3 3 3` and insert `I` at that index.
+4. Pick from five values. Prepend `T` only on zero.
+
+See [the draw implementation](src/weekly.js) and [test vectors](test/weekly.test.js).
+</details>
 
 ### Browse history
 
@@ -93,7 +132,7 @@ Start with an empty local copy and call `GET /records/changes/1970-01-01T00:00:0
 
 Use `record.id` as the key. Insert or replace each `ADD` and delete each `REMOVE` from your local frontier. Save the **`X-Sync-Cursor`** response header together with the updated data. Pass it unchanged as the next `since` (exclusive), even after an empty array. Retry failed requests with the last saved cursor.
 
-The result compares two snapshots. A solution that entered and left between them appears only in puzzle history. To refresh category winners, fetch `/puzzles/{id}/frontier` for each distinct `record.puzzleId` in the changes.
+The result compares two snapshots. A solution that entered and left between them is absent from the changes but remains in puzzle history. To refresh category winners, fetch `/puzzles/{id}/frontier` for each distinct `record.puzzleId` in the changes.
 
 ### Read all category winners
 
@@ -112,10 +151,10 @@ We recommend `multipart/form-data` with raw binary files. The entire multipart b
 | Field | Requirements |
 | --- | --- |
 | `solution` | Required. A v7 solution file of at most 128 KiB in binary form. The server reads the puzzle ID from the file. |
-| `author` | Required. A nonblank name of at most 128 UTF-16 code units. The service does not verify identity. It keeps the name in a private archive only if the entry reaches the leaderboard. |
+| `author` | Required. A nonblank name of at most 128 UTF-16 code units. Use a name safe to publish. Anyone can view it on the [weekly ranking](#weekly-challenge). The service does not verify identity. |
 | `comment` | Optional. Up to 2,048 UTF-16 code units. Published with the record. |
 
-Public records include `id`, `puzzleId`, `score`, `comment`, `enteredAt` (Unix time in milliseconds), `active`, and `file`. The API never returns the `author` field or offers author searches. **Comments and solution titles in the original files are public.** Keep private information out of both. Clients should display comments as plain text.
+Frontier, history and sync records include `id`, `puzzleId`, `score`, `comment`, `enteredAt` (Unix time in milliseconds), `active`, and `file`. Only the weekly endpoint can return `author`. The API offers no author searches. **Comments and solution titles in the original files are public.** Keep private information out of both. Clients should display names and comments as plain text.
 
 #### JSON submissions
 
@@ -270,7 +309,11 @@ For an in-place rollback within [30 days](https://developers.cloudflare.com/dura
 
 Confirm the Worker name and rate-limit namespace in [wrangler.jsonc](wrangler.jsonc). With the current settings, Wrangler publishes `ollb` on the account's `workers.dev` subdomain.
 
-This repository does not deploy automatically. Running `npx wrangler deploy` opens the anonymous API. Use `npm run check` to check the package locally without deploying.
+Running `npx wrangler deploy` opens the anonymous API. Use `npm run check` to check the package locally without deploying.
+
+Before enabling weekly challenges, announce the [author visibility change](#weekly-challenge). The first activation of the leaderboard object fixes the launch week. Call `GET /challenges/weekly` immediately after deployment so an idle service cannot miss that week. Check that `startsAt` is Monday at 00:00 Beijing time. The Sunday 16:00 UTC cron trigger handles later draws. If a run is missed, queries can fill the gap using the original rounds. Redeployments preserve the draw history.
+
+Weekly queries share the board's free quota. The board saves each draw in SQLite and ranks existing scores without running simulations again. Monitor requests, rows read and written, and active time alongside regular submissions.
 
 ## Test results
 

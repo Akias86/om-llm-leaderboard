@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { puzzles } from '../src/catalog.js'
-import { champions, defineManifold, frontier, manifoldsFor } from '../src/rules.js'
+import { champions, defineManifold, frontier, manifoldsFor, weeklyRankings } from '../src/rules.js'
 
 const [normal] = manifoldsFor('normal')
 const [production] = manifoldsFor('production')
@@ -93,6 +93,22 @@ test('production retains area and both manifolds favor trackless solutions', () 
     for (const [category, id] of Object.entries(champions(m, [tracked]))) {
       assert.equal(id, category.startsWith('T') ? null : tracked.id)
     }
+  }
+})
+
+test('weekly orders use category tiebreaks and a leading T requires trackless solutions', () => {
+  const records = [
+    record('large', 100, 110, 75, 10),
+    record('tracked', 100, 110, 74, 10, false),
+    record('small', 100, 110, 74, 10),
+    record('fast', 80, 120, 75, 8),
+  ]
+  const ids = (type, order) => weeklyRankings(type, order, records).map(r => r.id)
+  assert.deepEqual(ids('production', 'GCI'), ['small', 'tracked', 'large', 'fast'])
+  assert.deepEqual(ids('production', 'TGCI'), ['small', 'large', 'fast'])
+  for (const type of ['normal', 'polymer']) {
+    assert.deepEqual(ids(type, 'CGAI'), ['fast', 'small', 'tracked', 'large'])
+    assert.deepEqual(ids(type, 'TCGAI'), ['fast', 'small', 'large'])
   }
 })
 

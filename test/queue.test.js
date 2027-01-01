@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { ledger } from './ledger.js'
 import { puzzles } from '../src/catalog.js'
 import { Ledger } from '../src/ledger.js'
 import { LIMITS, reserve, SEGMENT } from '../src/usage.js'
@@ -15,33 +15,6 @@ const simulate = (id, bytes) => verify(wasm, puzzles.get(id).bytes, bytes)
 const fixture = name => readFileSync(new URL(`./fixtures/${name}.solution`, import.meta.url))
 const statuses = batch => batch.results.map(item => item.status)
 const pending = store => store.rows('SELECT id FROM pending ORDER BY id').map(row => row.id)
-
-function ledger(t) {
-  const db = new DatabaseSync(':memory:')
-  t.after(() => db.close())
-  return new Ledger({
-    sql: {
-      databaseSize: 0,
-      exec(sql, ...args) {
-        if (/^\s*CREATE /i.test(sql)) return db.exec(sql)
-        const params = args.map(value => value instanceof ArrayBuffer ? new Uint8Array(value) : value)
-        const rows = db.prepare(sql).all(...params)
-        return { toArray: () => rows, [Symbol.iterator]: () => rows.values() }
-      },
-    },
-    transactionSync(fn) {
-      db.exec('BEGIN')
-      try {
-        const result = fn()
-        db.exec('COMMIT')
-        return result
-      } catch (error) {
-        db.exec('ROLLBACK')
-        throw error
-      }
-    },
-  })
-}
 
 async function receive(queue, ...files) {
   const form = new FormData()
@@ -139,6 +112,29 @@ test('unfiltered history pages across puzzles, including retired but never rejec
   assert.deepEqual(older.records.map(r => [r.puzzleId, r.id, r.active]), [['P007', 1, false]])
   assert.deepEqual(Object.keys(older.records[0]).sort(), ['active', 'comment', 'enteredAt', 'file', 'id', 'puzzleId', 'score'])
   assert.deepEqual(store.history('P007', null, 2).records, [page.records[1], older.records[0]])
+})
+
+test('weekly rankings use successful publications, including retired records, with optional authors', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  const store = ledger(t)
+  const queue = new Queue(store, simulate)
+  const week = { puzzleId: 'P007', order: 'CGAI', startsAt: 1000, endsAt: 1002 }
+  const first = await queue.start(await receive(queue, 'P007-dominated', 'P204', 'P007-overlap'))
+  assert.deepEqual(statuses(first), ['SUCCESS', 'SUCCESS', 'FAILURE'])
+  const second = await queue.start(await receive(queue, 'P007', 'P007'))
+  assert.deepEqual(statuses(second), ['SUCCESS', 'ALREADY_PRESENT'])
+  const best = { rank: 1, id: 3, score: second.results[0].score }
+  const older = { rank: 2, id: 1, score: first.results[0].score }
+  assert.deepEqual(store.weeklyRankings(week, true), [best, older].map(r => ({ ...r, author: 'private-0' })))
+  assert.deepEqual(store.weeklyRankings(week), [best, older])
+  assert.deepEqual(store.weeklyRankings({ ...week, order: 'TCGAI' }), [best])
+  assert.deepEqual(store.weeklyRankings({ ...week, endsAt: 1001 }), [{ ...older, rank: 1 }])
+  assert.deepEqual(store.weeklyRankings({ ...week, startsAt: 1001 }), [best])
+  assert.deepEqual(store.weeklyRankings({ ...week, startsAt: 1002, endsAt: 1004 }), [])
+  assert.ok(store.history(null, null, 10).records.every(r => !('author' in r)))
+  assert.ok(store.changes(0).changes.every(change => !('author' in change.record)))
+  store.sql.exec('DROP TABLE publications')
+  assert.deepEqual(new Ledger(store.storage).weeklyRankings({ ...week, startsAt: 1001 }), [best])
 })
 
 test('simulation failure preserves both pending requests and restart honors original order', async t => {

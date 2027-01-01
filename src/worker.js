@@ -4,6 +4,7 @@ import { verifierPool, verify } from './verify.js'
 import { publicPuzzles, puzzles } from './catalog.js'
 import { manifoldsFor } from './rules.js'
 import { Ledger } from './ledger.js'
+import { Weekly, WEEK, RETRY_SECONDS, weekStart } from './weekly.js'
 import { Queue } from './queue.js'
 import { reserve } from './usage.js'
 import { bodyLimit, parseBatch, readBody, RequestError } from './submission.js'
@@ -26,6 +27,7 @@ const puzzleFile = /^\/puzzles\/([^/]+)\/file$/
 const readPuzzle = /^\/puzzles\/(P\d{3}b?)\/(frontier|history)$/
 const readRecord = /^\/records\/([1-9]\d*)\/file$/
 const readChanges = /^\/records\/changes\/([^/]+)$/
+const weeklyPath = '/challenges/weekly'
 
 function syncTime(value) {
   try {
@@ -40,6 +42,15 @@ function syncTime(value) {
 }
 
 export default {
+  async scheduled({ scheduledTime }, env) {
+    // The beacon can take a few seconds to publish the midnight round.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await scheduler.wait(RETRY_SECONDS * 1000)
+      if (await env.BOARD.getByName('official').prepareWeekly(scheduledTime)) return
+    }
+    throw new Error('weekly challenge unavailable')
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url)
     if (request.method === 'GET') {
@@ -50,7 +61,8 @@ export default {
         if (!puzzle) return fail(404, 'unknown puzzle')
         return download(puzzle.bytes, puzzle.id + '.puzzle')
       }
-      if (url.pathname !== '/champions' && url.pathname !== '/records/history' && !readPuzzle.test(url.pathname) &&
+      if (url.pathname !== weeklyPath && url.pathname !== '/champions' &&
+          url.pathname !== '/records/history' && !readPuzzle.test(url.pathname) &&
           !readRecord.test(url.pathname) && !readChanges.test(url.pathname))
         return fail(404, 'not found')
     } else if (request.method === 'POST' && url.pathname === '/submissions') {
@@ -89,6 +101,7 @@ export class Leaderboard extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env)
     this.store = new Ledger(ctx.storage)
+    this.weekly = new Weekly(this.store, Date.now())
     this.queue = new Queue(this.store, verifierPool(env.VERIFIER, this.store.usage))
     this.uploadBytes = 0
     ctx.blockConcurrencyWhile(async () => {
@@ -96,6 +109,34 @@ export class Leaderboard extends DurableObject {
       if (this.queue.jobs.size && await ctx.storage.getAlarm() === null)
         await this.wakeLater(Date.now() + 60_000)
     })
+  }
+
+  async prepareWeekly(scheduledTime) {
+    const finish = this.store.usage.begin()
+    try {
+      return Boolean(await this.weekly.get(weekStart(scheduledTime)))
+    } finally {
+      finish()
+      this.store.usage.flushReads()
+    }
+  }
+
+  async challenge(params) {
+    const week = params.get('week') ?? 'current'
+    const showAuthor = params.get('showAuthor') ?? 'false'
+    if (!['current', 'previous'].includes(week) || !['true', 'false'].includes(showAuthor) ||
+        [...params.keys()].some(key => !['week', 'showAuthor'].includes(key) || params.getAll(key).length > 1))
+      return fail(400, 'invalid weekly query')
+    const start = weekStart(Date.now()) - (week === 'previous' ? WEEK : 0)
+    const challenge = await this.weekly.get(start)
+    if (challenge === null) return fail(404, 'no previous challenge')
+    if (!challenge) {
+      const response = fail(503, 'weekly challenge unavailable')
+      response.headers.set('Retry-After', String(RETRY_SECONDS))
+      return response
+    }
+    const rankings = this.store.weeklyRankings(challenge, showAuthor === 'true')
+    return json({ ...challenge, rankings })
   }
 
   async wakeLater(at) {
@@ -198,6 +239,7 @@ export class Leaderboard extends DurableObject {
     const finish = this.store.usage.begin()
     try {
       const { pathname, searchParams } = new URL(request.url)
+      if (pathname === weeklyPath) return await this.challenge(searchParams)
       if (pathname === '/champions') return json(this.store.allChampions())
       const sync = readChanges.exec(pathname)
       if (sync) {
@@ -234,7 +276,7 @@ export class Leaderboard extends DurableObject {
       return json(this.store.history(puzzle, before, limit))
     } catch (error) {
       console.error('Leaderboard operation failed', error.name)
-      return fail(503, 'service unavailable, submission status unknown')
+      return fail(503, 'service unavailable')
     } finally {
       finish()
       this.store.usage.flushReads()

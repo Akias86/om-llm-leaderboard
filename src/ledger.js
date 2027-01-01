@@ -1,9 +1,9 @@
 import { publicPuzzles, puzzles } from './catalog.js'
-import { champions, frontier, manifoldsFor } from './rules.js'
+import { champions, frontier, manifoldsFor, weeklyRankings } from './rules.js'
 import { equalBytes, prepare } from './solution.js'
 import { PART_BYTES, reserve, Usage } from './usage.js'
 
-// Public queries deliberately omit author, original bytes and fingerprints.
+// Standard record queries omit author, original bytes and fingerprints.
 const columns = 'id, puzzleId, score, comment, enteredAt, active'
 function publicRecord(row) {
   return {
@@ -65,6 +65,10 @@ export class Ledger {
       CREATE INDEX IF NOT EXISTS lookup ON records(fingerprint);
       CREATE TABLE IF NOT EXISTS publications(
         at INTEGER PRIMARY KEY, lastId INTEGER NOT NULL, retired TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS weekly(
+        startsAt INTEGER PRIMARY KEY, puzzleId TEXT NOT NULL, "order" TEXT NOT NULL,
+        round INTEGER NOT NULL, randomness TEXT NOT NULL
       );
     `)
     this.usage = new Usage(this.sql)
@@ -142,6 +146,16 @@ export class Ledger {
 
   standings(puzzle) {
     return { puzzle, manifolds: rankManifolds(puzzles.get(puzzle).type, this.current(puzzle)) }
+  }
+
+  weeklyRankings({ puzzleId, order, startsAt, endsAt }, showAuthor = false) {
+    // Bound the history index scan by publication IDs, including legacy rows without a publication log.
+    const rows = this.rows(`SELECT id, score${showAuthor ? ', author' : ''} FROM records
+      WHERE puzzleId=? AND id>COALESCE((SELECT lastId FROM publications WHERE at<? ORDER BY at DESC LIMIT 1), 0)
+      AND id<=COALESCE((SELECT lastId FROM publications WHERE at<? ORDER BY at DESC LIMIT 1), ?)
+      AND enteredAt>=? AND enteredAt<?`, puzzleId, startsAt, endsAt, Number.MAX_SAFE_INTEGER, startsAt, endsAt)
+    for (const row of rows) row.score = JSON.parse(row.score)
+    return weeklyRankings(puzzles.get(puzzleId).type, order, rows)
   }
 
   allChampions() {

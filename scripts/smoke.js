@@ -3,6 +3,7 @@ import { mkdtempDisposableSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { puzzles } from '../src/catalog.js'
+import { roundAt, WEEK, weekStart } from '../src/weekly.js'
 
 // The Wrangler harness starts a fresh loopback server with non-persistent DOs.
 // Avoid the developer's running server, proxy and telemetry.
@@ -195,12 +196,36 @@ try {
     assert.equal(file.headers.get('content-disposition'), `attachment; filename="${record.id}.solution"`)
     assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes)
   }
-  // Only admitted solutions retain their private attribution.
+  // Only admitted solutions retain their attribution.
   const db = await server.getWorker().getDurableObjectStorage('BOARD', { name: 'official' })
   assert.deepEqual(await db.exec('SELECT author FROM records ORDER BY id'), [
     { author: author + 0 }, { author: author + 0 }, { author: author + 2 },
   ])
   assert.deepEqual(await db.exec('SELECT id FROM pending'), [])
+
+  // Use a saved draw so the local Worker never contacts a public randomness relay.
+  const weekly = '/challenges/weekly'
+  const { randomness } = spec.paths[weekly].get.responses[200].content['application/json'].example
+  const start = weekStart(Date.now())
+  await db.exec('INSERT INTO weekly VALUES (?, ?, ?, ?, ?)', start, 'P007', 'CGAI', roundAt(start), randomness)
+  await json(weekly + '?week=previous', 404)
+  await json(weekly, 405, { method: 'POST' })
+  for (const query of ['week=', 'week=2', 'week=previous&week=current', 'showAuthor=1', 'showAuthor=false&showAuthor=true',
+    'author=solver', 'startsAt=1']) await json(weekly + '?' + query, 400)
+  const scheduled = await server.getWorker().scheduled({ scheduledTime: new Date(start), cron: '0 16 * * SUN' })
+  assert.equal(scheduled.outcome, 'ok')
+  const challenge = await json(weekly)
+  assert.deepEqual(challenge, {
+    puzzleId: 'P007', order: 'CGAI', startsAt: start, endsAt: start + WEEK, round: roundAt(start), randomness,
+    rankings: [winner, first].map(({ id, score }, i) => ({ rank: i + 1, id, score })),
+  })
+  const named = await request(weekly + '?week=current&showAuthor=true')
+  assert.equal(named.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await named.json(), {
+    ...challenge, rankings: challenge.rankings.map(row => ({ ...row, author: author + 0 })),
+  })
+  assert.deepEqual(await json(weekly + '?showAuthor=false'), challenge)
+  assert.deepEqual(await json('/records/history?limit=2'), allPuzzles)
 
   // Fail after durable receipt. The next request after a restart must publish
   // the original first, even when both are identical.
@@ -225,6 +250,7 @@ try {
   await server.getWorker().evictDurableObject('BOARD', { name: 'official' })
   const same = (await post(form(fixture('P296')))).results[0]
   assert.equal(same.status, 'ALREADY_PRESENT')
+  assert.deepEqual(await json(weekly), challenge)
   assert.equal((await json('/champions')).puzzles.find(p => p.id === 'P296').records[0].id, same.id)
   assert.deepEqual(await db.exec('SELECT * FROM pending_parts'), [])
   const [usage] = await db.exec('SELECT * FROM usage')
@@ -249,7 +275,7 @@ try {
   const previous = await json('/records/history?puzzle_id=P007&limit=1&before=' + latest.nextBefore)
   assert.equal(previous.records[0].id, first.id)
   await json('/records/history?puzzle_id=P007&before=9007199254740992', 400)
-  console.log('Local Worker smoke test passed (JSON, multipart, rollback, restart, Wasm, history, sync, downloads, quotas).')
+  console.log('Local Worker smoke test passed (JSON, multipart, rollback, restart, Wasm, history, sync, weekly, downloads, quotas).')
 } catch (error) {
   server.debug()
   throw error

@@ -6,6 +6,7 @@
   "build": { "command": "npm run docs", "watch_dir": ["docs", "scripts/docs.js"] },
   "assets": { "directory": "./public" },
   "compatibility_date": "2026-07-01",
+  "triggers": { "crons": ["0 16 * * SUN"] },
   "durable_objects": {
     "bindings": [
       { "name": "BOARD", "class_name": "Leaderboard" },
