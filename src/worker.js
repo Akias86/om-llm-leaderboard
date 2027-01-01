@@ -220,9 +220,9 @@ export class Leaderboard extends DurableObject {
       if (!puzzles.has(puzzle)) return fail(404, 'unknown puzzle')
       if (view === 'frontier') return json(this.store.standings(puzzle))
       const limit = Number(searchParams.get('limit') ?? 50)
-      const before = Number(searchParams.get('before') ?? Number.MAX_SAFE_INTEGER)
+      const before = searchParams.has('before') ? Number(searchParams.get('before')) : null
       if (!Number.isInteger(limit) || limit < 1 || limit > 100 ||
-          !Number.isSafeInteger(before) || before < 1) return fail(400, 'invalid pagination')
+          (before !== null && (!Number.isSafeInteger(before) || before < 1))) return fail(400, 'invalid pagination')
       return json(this.store.history(puzzle, before, limit))
     } catch (error) {
       console.error('Leaderboard operation failed', error.name)

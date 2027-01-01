@@ -159,8 +159,9 @@ export class Ledger {
   }
 
   history(puzzle, before, limit) {
+    const lastId = before === null ? Number.MAX_SAFE_INTEGER : before - 1
     const rows = this.rows('SELECT ' + columns +
-      ' FROM records WHERE puzzleId=? AND id<? ORDER BY id DESC LIMIT ?', puzzle, before, limit + 1)
+      ' FROM records WHERE puzzleId=? AND id<=? ORDER BY id DESC LIMIT ?', puzzle, lastId, limit + 1)
     const records = rows.slice(0, limit).map(publicRecord)
     return { puzzle, records, nextBefore: rows.length > limit ? records.at(-1).id : null }
   }

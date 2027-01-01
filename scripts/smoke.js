@@ -227,6 +227,12 @@ try {
   assert.deepEqual(after.map(r => [r.id, r.comment]), [[same.id, 'before restart']])
   assert.deepEqual((await sync(delta.cursor)).changes, [{ type: 'ADD', record: after[0] }])
   assert.deepEqual(await db.exec('SELECT id FROM pending'), [])
+  await db.exec(`UPDATE records SET id=9007199254740991 WHERE puzzleId='P007' AND active=1`)
+  const latest = await json('/puzzles/P007/history?limit=1')
+  assert.equal(latest.records[0].id, Number.MAX_SAFE_INTEGER)
+  const previous = await json('/puzzles/P007/history?limit=1&before=' + latest.nextBefore)
+  assert.equal(previous.records[0].id, first.id)
+  await json('/puzzles/P007/history?before=9007199254740992', 400)
   console.log('Local Worker smoke test passed (JSON, multipart, rollback, restart, Wasm, history, sync, downloads, quotas).')
 } catch (error) {
   server.debug()
